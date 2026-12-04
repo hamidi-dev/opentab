@@ -1,10 +1,12 @@
 import argparse
 import json
 import os
+import shutil
 import tempfile
 import urllib.parse
 
 import opentab as ot
+from opentab.accounting.tiers import node_api_cost, row_api_cost
 
 ROOT_SID = "01a218e7-94d8-7e03-a8ce-62bc3d749039"
 KID_SID = "01a218e7-c59e-7201-93e2-775f6f452708"
@@ -18,6 +20,11 @@ def _args(**kw):
 
 def _store(home):
     return ot.GrokStore(home, _args())
+
+
+def _estimate(store, sid, *, root=False):
+    # What "$" shows: Grok's price is list price, so it is never recorded spend.
+    return sum(row_api_cost(r, root=root) for r in store.model_breakdown() if r["root_id"] == sid)
 
 
 def _usage(inp, cached, out, ticks, model="grok-4.7-build", calls=1, reasoning=0):
@@ -149,10 +156,14 @@ def _tree(tmp):
     return home, cwd, root
 
 
-def test_input_includes_cache_reads_and_ticks_are_ten_billion_per_dollar():
+def test_input_includes_cache_reads_and_the_estimate_reproduces_grok_own_price():
+    # The recorded numbers are a real run; Grok priced them at 1002560000 + 174680000
+    # ticks (root) and 284180000 (subagent), 10^10 ticks per USD. The "$" estimate of
+    # the grok-4.7-build wire id must land on exactly that.
     with tempfile.TemporaryDirectory() as tmp:
         home, _cwd, _root = _tree(tmp)
-        rows = {r["root_id"]: r for r in _store(home).model_breakdown()}
+        store = _store(home)
+        rows = {r["root_id"]: r for r in store.model_breakdown()}
         row = rows[ROOT_SID]
         # Root own: 83467-45312 + 34414-34304 uncached; the child folds into the subtree.
         assert row["input"] == 38155 + 110 + (14998 - 1152)
@@ -160,9 +171,11 @@ def test_input_includes_cache_reads_and_ticks_are_ten_billion_per_dollar():
         assert row["output"] == 215 + 16 + 25  # reasoning is inside output
         assert row["reasoning"] == 0
         assert row["tokens_total"] == 83682 + 34430 + 15023
-        assert abs(row["cost"] - 0.146142) < 1e-9
-        assert abs(row["root_cost"] - 0.117724) < 1e-9
-        assert row["unpriced_input"] == row["unpriced_output"] == 0
+        assert row["cost"] == row["root_cost"] == 0  # list price, not spend
+        assert not store.records_cost
+        assert row["unpriced_input"] == row["input"] and row["unpriced_output"] == row["output"]
+        assert abs(_estimate(store, ROOT_SID) - 0.146142) < 1e-9
+        assert abs(_estimate(store, ROOT_SID, root=True) - 0.117724) < 1e-9
         assert row["runs"] == 3 + 1 + 1
 
 
@@ -181,7 +194,8 @@ def test_subagent_links_from_parent_meta_and_folds_into_one_workflow():
             (KID_SID, 1, "general-purpose"),
         ]
         assert nodes[1]["title"] == "Reply with PONG"
-        assert abs(nodes[1]["cost"] - 0.028418) < 1e-9
+        assert nodes[1]["cost"] == 0
+        assert abs(node_api_cost(nodes[1]) - 0.028418) < 1e-9
 
 
 def test_turns_join_prompts_tools_and_chunked_prompt_text():
@@ -220,28 +234,37 @@ def test_fork_drops_turns_it_inherited_from_its_parent():
         store = _store(home)
         flows = {w.id: w for w in store.workflows()}
         assert set(flows) == {ROOT_SID, FORK_SID}
-        assert abs(flows[FORK_SID].total_cost - 0.054154) < 1e-9
+        assert abs(_estimate(store, FORK_SID) - 0.054154) < 1e-9
+        assert flows[FORK_SID].total_tokens == 34631
         assert [t["prompt_full"] for t in store.message_timeline(FORK_SID)] == [
             "Reply with just OK."
         ]
         # The status path reads one subtree and must reach the same answer.
         cold = _store(home)
-        assert abs(sum(n["cost"] for n in cold.status_nodes(FORK_SID)) - 0.054154) < 1e-9
+        assert abs(sum(node_api_cost(n) for n in cold.status_nodes(FORK_SID)) - 0.054154) < 1e-9
 
 
 def test_fork_of_a_deleted_session_keeps_the_copy_as_the_only_record():
     with tempfile.TemporaryDirectory() as tmp:
         home, cwd = os.path.join(tmp, ".grok"), os.path.join(tmp, "repo")
         os.makedirs(cwd)
+        # A usage.json-only turn from before forked_at: the time rule would drop it if
+        # the deleted parent were still treated as owning it.
+        turn = {
+            "turnNumber": 1,
+            "endedAt": "2026-11-26T17:10:00+00:00",
+            **_usage(1000, 0, 10, 2000000000),
+        }
         _session(
             home,
             FORK_SID,
             cwd,
-            [_done(FORK_SID, "p1", _usage(1000, 0, 10, 2000000000), T0)],
+            [],
             parent=ROOT_SID,
             forked_at="2026-11-26T18:00:00Z",
+            usage_json={"turns": [turn]},
         )
-        assert abs(_store(home).workflows()[0].total_cost - 0.2) < 1e-9
+        assert _store(home).workflows()[0].total_tokens == 1010
 
 
 def test_usage_json_is_the_fallback_without_turn_completed_records():
@@ -286,7 +309,7 @@ def test_root_of_and_recent_roots_resolve_subagents_without_parsing():
         assert [r["id"] for r in roots] == [ROOT_SID]
         assert roots[0]["directory"] == cwd
         assert store._sessions is None  # nothing was parsed
-        cost = sum(n["cost"] for n in _store(home).status_nodes(ROOT_SID))
+        cost = sum(node_api_cost(n) for n in _store(home).status_nodes(ROOT_SID))
         assert abs(cost - 0.146142) < 1e-9
 
 
@@ -299,10 +322,24 @@ def test_meta_naming_another_parent_and_cycles_cannot_capture_a_session():
         os.makedirs(os.path.dirname(meta))
         with open(meta, "w", encoding="utf-8") as fh:
             json.dump({"parent_session_id": "someone-else", "child_session_id": KID_SID}, fh)
+        # A stray meta naming another parent must not adopt an unrelated session.
+        other = "01a218ee-0000-7000-8000-000000000000"
+        _session(home, other, cwd, [_done(other, "o1", _usage(10, 0, 1, 0), T0)])
+        stray = os.path.join(root, "subagents", other, "meta.json")
+        os.makedirs(os.path.dirname(stray))
+        with open(stray, "w", encoding="utf-8") as fh:
+            json.dump({"parent_session_id": "someone-else", "child_session_id": other}, fh)
+        assert _store(home).root_of(other) == other
+        shutil.rmtree(os.path.join(os.path.dirname(root), other))
         store = _store(home)
         flows = store.workflows()
         assert len(flows) == 1
-        assert abs(flows[0].total_cost - 0.146142) < 1e-9
+        assert flows[0].total_tokens == 83682 + 34430 + 15023
+        # Lookups must name the root the browser lists, from either end of the cycle.
+        listed = flows[0].id
+        assert _store(home).root_of(ROOT_SID) == listed
+        assert _store(home).root_of(KID_SID) == listed
+        assert [r["id"] for r in _store(home).recent_roots()] == [listed]
 
 
 def test_source_is_detected_only_with_a_session_directory():
@@ -328,3 +365,309 @@ def test_default_dir_honors_grok_home():
     finally:
         if old is not None:
             os.environ["GROK_HOME"] = old
+
+
+def test_usage_json_turns_missing_from_the_log_are_added_and_logged_ones_are_not():
+    # A session an older Grok started keeps its early turns only in usage.json once a
+    # newer build resumes it and logs turn_completed for the new turns.
+    with tempfile.TemporaryDirectory() as tmp:
+        home, cwd = os.path.join(tmp, ".grok"), os.path.join(tmp, "repo")
+        os.makedirs(cwd)
+        old = {
+            "turnNumber": 1,
+            "endedAt": "2026-11-26T17:10:00+00:00",
+            **_usage(1000, 0, 10, 1000000000),
+        }
+        new_usage = _usage(2000, 500, 20, 2000000000)
+        new = {"turnNumber": 2, "endedAt": "2026-11-26T17:16:00+00:00", **new_usage}
+        _session(
+            home,
+            ROOT_SID,
+            cwd,
+            [_done(ROOT_SID, "p2", new_usage, T0 + 60000)],
+            usage_json={"turns": [old, new]},
+        )
+        w = _store(home).workflows()[0]
+        assert w.total_tokens == 1010 + 2020
+
+
+def test_a_replayed_completion_counts_once_but_a_resumed_event_counter_does_not_merge():
+    with tempfile.TemporaryDirectory() as tmp:
+        home, cwd = os.path.join(tmp, ".grok"), os.path.join(tmp, "repo")
+        os.makedirs(cwd)
+        done = _done(ROOT_SID, "p1", _usage(1000, 0, 10, 1000000000), T0)
+        done["params"]["_meta"]["eventId"] = f"{ROOT_SID}-14"
+        resumed = _done(ROOT_SID, "p2", _usage(1000, 0, 10, 1000000000), T0 + 60000)
+        resumed["params"]["_meta"]["eventId"] = f"{ROOT_SID}-14"  # counter restarted
+        _session(home, ROOT_SID, cwd, [done, done, resumed])
+        assert _store(home).workflows()[0].total_tokens == 2 * 1010
+
+
+def test_an_empty_newer_session_is_not_offered_to_lookups():
+    # Launching grok and quitting writes a session with no turns; --goto and `cost`
+    # must not pick it over the listed one (it is newer).
+    with tempfile.TemporaryDirectory() as tmp:
+        home, cwd, _root = _tree(tmp)
+        empty = "01a218ff-0000-7000-8000-000000000000"
+        d = _session(home, empty, cwd, [_prompt(empty, "hi", T0 + 900000, 0)])
+        later = os.stat(os.path.join(d, "updates.jsonl")).st_mtime + 60
+        os.utime(os.path.join(d, "updates.jsonl"), (later, later))
+        store = _store(home)
+        assert [r["id"] for r in store.recent_roots()] == [ROOT_SID]
+        assert store.root_of(empty) is None
+        assert [w.id for w in store.workflows()] == [ROOT_SID]
+
+
+def test_malformed_prompt_index_and_tool_call_id_are_skipped_not_fatal():
+    with tempfile.TemporaryDirectory() as tmp:
+        home, cwd = os.path.join(tmp, ".grok"), os.path.join(tmp, "repo")
+        os.makedirs(cwd)
+        bad_prompt = _prompt(ROOT_SID, "hello", T0, 0)
+        bad_prompt["params"]["update"]["_meta"]["promptIndex"] = []
+        bad_tool = _tool(ROOT_SID, "grep", [], "p1", T0 + 1)
+        _session(
+            home,
+            ROOT_SID,
+            cwd,
+            [bad_prompt, bad_tool, _done(ROOT_SID, "p1", _usage(100, 0, 1, 1000000), T0 + 2)],
+        )
+        store = _store(home)
+        assert len(store.workflows()) == 1
+        assert store.message_timeline(ROOT_SID)[0]["tools"] == ["grep"]
+
+
+def test_a_fork_turn_with_the_same_counters_as_an_inherited_one_counts_once():
+    # Parent's old turn A lives only in usage.json; the fork inherits A and then logs a
+    # new turn B with identical counters. Matching on counters alone would swallow A
+    # against B and add B a second time.
+    with tempfile.TemporaryDirectory() as tmp:
+        home, cwd = os.path.join(tmp, ".grok"), os.path.join(tmp, "repo")
+        os.makedirs(cwd)
+        same = _usage(1000, 0, 10, 1000000000)
+        a = {"turnNumber": 1, "endedAt": "2026-11-26T17:00:00+00:00", **same}
+        b = {"turnNumber": 2, "endedAt": "2026-11-26T18:30:00+00:00", **same}
+        _session(home, ROOT_SID, cwd, [], usage_json={"turns": [a]})
+        b_ms = 1795717800000  # 2026-11-26T18:30:00Z
+        _session(
+            home,
+            FORK_SID,
+            cwd,
+            [_done(FORK_SID, "b", same, b_ms)],
+            parent=ROOT_SID,
+            forked_at="2026-11-26T18:00:00Z",
+            usage_json={"turns": [a, b]},
+        )
+        flows = {w.id: w for w in _store(home).workflows()}
+        assert flows[FORK_SID].total_tokens == 1010
+
+
+def test_a_fork_with_only_inherited_turns_is_not_offered_to_lookups():
+    with tempfile.TemporaryDirectory() as tmp:
+        home, cwd, _root = _tree(tmp)
+        d = _session(
+            home,
+            FORK_SID,
+            cwd,
+            [_done(FORK_SID, "p1", _usage(83467, 45312, 215, 1002560000, calls=3), T0 + 20000)],
+            parent=ROOT_SID,
+            forked_at="2026-11-26T17:16:20Z",
+        )
+        later = os.stat(os.path.join(d, "updates.jsonl")).st_mtime + 60
+        os.utime(os.path.join(d, "updates.jsonl"), (later, later))
+        store = _store(home)
+        assert store.root_of(FORK_SID) is None
+        assert [r["id"] for r in store.recent_roots()] == [ROOT_SID]
+        assert FORK_SID not in {w.id for w in store.workflows()}
+
+
+def test_an_identical_inherited_turn_just_before_the_fork_does_not_claim_the_new_one():
+    # A (inherited, 18:30:12) and B (new, 18:30:14) have identical counters and sit 2 s
+    # apart, inside the match window; B's log record must pair with B (closest), not
+    # with A, which comes first in the file.
+    with tempfile.TemporaryDirectory() as tmp:
+        home, cwd = os.path.join(tmp, ".grok"), os.path.join(tmp, "repo")
+        os.makedirs(cwd)
+        same = _usage(1000, 0, 10, 1000000000)
+        a = {"turnNumber": 1, "endedAt": "2026-11-26T18:30:12+00:00", **same}
+        b = {"turnNumber": 2, "endedAt": "2026-11-26T18:30:14+00:00", **same}
+        _session(home, ROOT_SID, cwd, [], usage_json={"turns": [a]})
+        _session(
+            home,
+            FORK_SID,
+            cwd,
+            [_done(FORK_SID, "b", same, 1795717814000)],  # 18:30:14Z
+            parent=ROOT_SID,
+            forked_at="2026-11-26T18:30:13Z",
+            usage_json={"turns": [a, b]},
+        )
+        flows = {w.id: w for w in _store(home).workflows()}
+        assert flows[FORK_SID].total_tokens == 1010
+
+
+def _log(home, sid, calls):
+    # Grok's shared per-request log: prompt tokens include the cache read, completion
+    # tokens include reasoning; no model, no price.
+    import datetime
+
+    os.makedirs(os.path.join(home, "logs"), exist_ok=True)
+    with open(os.path.join(home, "logs", "unified.jsonl"), "a", encoding="utf-8") as fh:
+        for ms, prompt, cached, completion in calls:
+            ts = datetime.datetime.fromtimestamp(ms / 1000, tz=datetime.timezone.utc)
+            fh.write(
+                json.dumps(
+                    {
+                        "ts": ts.isoformat().replace("+00:00", "Z"),
+                        "msg": "shell.turn.start",
+                        "sid": sid,
+                    }
+                )
+                + "\n"
+            )
+            ctx = {
+                "prompt_tokens": prompt,
+                "cached_prompt_tokens": cached,
+                "completion_tokens": completion,
+            }
+            rec = {
+                "ts": ts.isoformat()[:23] + "Z",
+                "msg": "shell.turn.inference_done",
+                "sid": sid,
+                "ctx": ctx,
+            }
+            fh.write(json.dumps(rec) + "\n")
+
+
+def _two_call_session(tmp):
+    home, cwd = os.path.join(tmp, ".grok"), os.path.join(tmp, "repo")
+    os.makedirs(cwd)
+    usage = _usage(30000 + 32000, 0 + 29000, 100 + 50, 0, calls=2)
+    _session(
+        home,
+        ROOT_SID,
+        cwd,
+        [
+            _prompt(ROOT_SID, "look around", T0, 0),
+            _tool(ROOT_SID, "grep", "c1", "p1", T0 + 2100),
+            _tool(ROOT_SID, "read_file", "c2", "p1", T0 + 2101),
+            _tool(ROOT_SID, "list_dir", "c3", "p1", T0 + 4950),  # after request two
+            _done(ROOT_SID, "p1", usage, T0 + 5000),
+        ],
+    )
+    return home
+
+
+def test_the_shared_log_splits_a_turn_into_its_requests_with_real_prompt_sizes():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = _two_call_session(tmp)
+        _log(home, ROOT_SID, [(T0 + 2000, 30000, 0, 100), (T0 + 4900, 32000, 29000, 50)])
+        _log(home, "someone-else", [(T0 + 3000, 999, 0, 9)])
+        store = _store(home)
+        w = store.workflows()[0]
+        assert w.total_tokens == 62150  # the split never changes the ledger
+        rows = store.message_timeline(ROOT_SID)
+        assert [r["context_tokens"] for r in rows] == [30000, 32000]
+        assert [(r["input"], r["cache_read"], r["output"]) for r in rows] == [
+            (30000, 0, 100),
+            (3000, 29000, 50),
+        ]
+        assert [r["tools"] for r in rows] == [["grep", "read_file"], ["list_dir"]]
+        assert store.supports_context_curve(ROOT_SID)
+        assert store.model_breakdown()[0]["runs"] == 2
+
+
+def test_calls_that_do_not_add_up_to_the_turn_keep_the_one_aggregate_row():
+    # The log rotated, or a headless run logged fewer calls than it made: never let a
+    # partial log stand in for the turn, and never draw a curve from an aggregate.
+    with tempfile.TemporaryDirectory() as tmp:
+        home = _two_call_session(tmp)
+        _log(home, ROOT_SID, [(T0 + 4900, 32000, 29000, 50)])
+        store = _store(home)
+        rows = store.message_timeline(ROOT_SID)
+        assert len(rows) == 1 and rows[0]["context_tokens"] is None
+        assert rows[0]["tools"] == ["grep", "read_file", "list_dir"]
+        assert not store.supports_context_curve(ROOT_SID)
+        assert store.workflows()[0].total_tokens == 62150
+
+
+def test_both_the_call_count_and_the_token_sums_must_match_before_splitting():
+    cases = {
+        # Right count, wrong sums (another run's calls in the window).
+        "sums": [(T0 + 2000, 30000, 0, 100), (T0 + 4900, 32000, 28000, 50)],
+        # Right sums, wrong count (one call logged as two halves would be invented).
+        "count": [
+            (T0 + 2000, 30000, 0, 100),
+            (T0 + 4000, 16000, 14500, 25),
+            (T0 + 4900, 16000, 14500, 25),
+        ],
+    }
+    for name, calls in cases.items():
+        with tempfile.TemporaryDirectory() as tmp:
+            home = _two_call_session(tmp)
+            _log(home, ROOT_SID, calls)
+            store = _store(home)
+            assert len(store.message_timeline(ROOT_SID)) == 1, name
+            assert not store.supports_context_curve(ROOT_SID), name
+
+
+def test_split_requests_price_their_own_long_context_tier():
+    # grok-4.7 bills a request over 200k at the long-context rates. Only a split row
+    # knows its request was that big; an aggregate of 251k over two calls does not.
+    with tempfile.TemporaryDirectory() as tmp:
+        home, cwd = os.path.join(tmp, ".grok"), os.path.join(tmp, "repo")
+        os.makedirs(cwd)
+        usage = _usage(251000, 0, 20, 0, calls=2)
+        _session(
+            home,
+            ROOT_SID,
+            cwd,
+            [_prompt(ROOT_SID, "big", T0, 0), _done(ROOT_SID, "p1", usage, T0 + 9000)],
+        )
+        long, short = ot.model_price("grok-4.7", 250000), ot.model_price("grok-4.7")
+        assert long != short
+        expected = (
+            250000 * long[0] / 1e6
+            + 10 * long[1] / 1e6
+            + 1000 * short[0] / 1e6
+            + 10 * short[1] / 1e6
+        )
+        _log(home, ROOT_SID, [(T0 + 3000, 250000, 0, 10), (T0 + 8000, 1000, 0, 10)])
+        assert abs(_estimate(_store(home), ROOT_SID) - expected) < 1e-9
+        cold = sum(node_api_cost(n) for n in _store(home).status_nodes(ROOT_SID))
+        assert abs(cold - expected) < 1e-9  # `opentab cost` agrees with the browser
+
+
+def test_a_call_after_the_turn_ended_belongs_to_the_next_turn():
+    with tempfile.TemporaryDirectory() as tmp:
+        home, cwd = os.path.join(tmp, ".grok"), os.path.join(tmp, "repo")
+        os.makedirs(cwd)
+        _session(
+            home,
+            ROOT_SID,
+            cwd,
+            [
+                _done(ROOT_SID, "a", _usage(1000, 0, 10, 0), T0 + 5000),
+                _done(ROOT_SID, "b", _usage(2000, 0, 20, 0), T0 + 9000),
+            ],
+        )
+        _log(home, ROOT_SID, [(T0 + 4000, 1000, 0, 10), (T0 + 5500, 2000, 0, 20)])
+        store = _store(home)
+        assert [r["context_tokens"] for r in store.message_timeline(ROOT_SID)] == [1000, 2000]
+
+
+def test_identical_requests_in_one_log_both_count_but_a_rotated_copy_does_not():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = _two_call_session(tmp)
+        _log(home, ROOT_SID, [(T0 + 2000, 30000, 0, 100), (T0 + 4900, 32000, 29000, 50)])
+        # The rotated predecessor repeats both lines; still two requests, not four.
+        shutil.copy(
+            os.path.join(home, "logs", "unified.jsonl"),
+            os.path.join(home, "logs", "unified.1.jsonl"),
+        )
+        assert len(_store(home).message_timeline(ROOT_SID)) == 2
+    with tempfile.TemporaryDirectory() as tmp:
+        home, cwd = os.path.join(tmp, ".grok"), os.path.join(tmp, "repo")
+        os.makedirs(cwd)
+        usage = _usage(2000, 0, 20, 0, calls=2)
+        _session(home, ROOT_SID, cwd, [_done(ROOT_SID, "p1", usage, T0 + 5000)])
+        _log(home, ROOT_SID, [(T0 + 3000, 1000, 0, 10), (T0 + 3000, 1000, 0, 10)])
+        assert len(_store(home).message_timeline(ROOT_SID)) == 2

@@ -60,13 +60,14 @@ trends. On top of that:
 | zaly | mixed | — | ✓ | ✓ | ✓ | ✓ |
 | Gemini CLI | estimated | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Antigravity | estimated | ✓ | ✓ | — | ✓ | ✓ |
-| Grok Build | recorded | ✓ | ✓ | — | ✓ | — ¹ |
+| Grok Build | estimated | ✓ | ✓ | — | ✓ | ✓ ⁶ |
 | CSV / JSONL request logs | per row | — | ✓ | — | ✓ ⁴ | ✓ ⁵ |
 
-¹ Codex and Grok log per-turn totals, not each request's prompt size, so no honest
-curve exists. ² Only for sessions still covered by Hermes' rotating agent log.
+¹ Codex logs a running total, not each request's prompt size, so no honest curve
+exists. ² Only for sessions still covered by Hermes' rotating agent log.
 ³ When matching saved session events are kept; otherwise Turns have no prompt
 headers. Copilot sessions read without the export have no Turns, Trace or Context. ⁴ With a `tool` column. ⁵ Only with a real `session_id` column.
+⁶ While Grok's request log still covers the session.
 
 | Column | Meaning |
 |--------|---------|
@@ -93,8 +94,8 @@ feeds the **Last Activity** sort ([Scope & filter](filters.md)).
 
 ### Token-only harnesses
 
-Claude Code, Codex, Gemini, Antigravity and Copilot Chat in VS Code record tokens but
-no price. Their sessions show **$0** recorded. The `$` view, on by default for these
+Claude Code, Codex, Gemini, Antigravity, Grok Build and Copilot Chat in VS Code record
+tokens but no spend. Their sessions show **$0** recorded. The `$` view, on by default for these
 harnesses, prices the tokens at API list rates and the header reads `ESTIMATED`. Press
 `$` for the recorded numbers; OpenTab remembers your choice.
 
@@ -340,15 +341,18 @@ turns on the export:
 
 ## [Grok Build](https://x.ai/cli)
 
-*Session directories · recorded*
+*Session directories · tokens; Grok's price as the estimate*
 
 - **Reads** `~/.grok/sessions/<project>/<session id>/` (`--grok-dir`, honors
   `$GROK_HOME`), read-only: `summary.json`, the `updates.jsonl` session log, and
   `usage.json` for older sessions without per-turn records.
-- **Cost**: recorded. Grok stores each turn's price per model (`costUsdTicks`, the same
-  figure `grok usage` prints); a turn it records at $0 stays unpriced for `$`.
-- **Missing**: Context curve and traces. A Turns row is one prompt's whole turn, which
-  can span several model calls.
+- **Cost**: estimated. Grok stores a price per turn (the figure `grok usage` prints),
+  but it is the API list price, not what a SuperGrok plan charges. Sessions show $0
+  spent; `$` prices the tokens at list rates, which reproduces Grok's own figure.
+- **Missing**: traces. Turns show each model request, with its real prompt size and a
+  Context curve, while Grok's shared request log (`~/.grok/logs/unified.jsonl`) still
+  covers the session and adds up to it exactly; otherwise a turn is one row for all of
+  its requests, and that session has no Context curve.
 - **Good to know**:
   - A subagent nests under the session that spawned it, under its agent type.
   - A forked session (`--fork-session`) copies its parent's turns. OpenTab counts them

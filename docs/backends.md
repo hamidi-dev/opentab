@@ -616,18 +616,36 @@ Reader: [`stores/grok.py`](../src/opentab/stores/grok.py)
 
 Every session is a directory under `sessions/<url-encoded cwd>/`. `updates.jsonl` is
 the authoritative ACP log: `turn_completed` closes each turn with its usage split by
-model, each with its own `costUsdTicks` (10^10 per USD, list price; positive values are
-recorded spend). `inputTokens` includes `cachedReadTokens` and output includes reasoning
+model. `inputTokens` includes `cachedReadTokens` and output includes reasoning
 (`totalTokens = input + output`), so uncached input is the difference and `reasoning`
-stays zero. Sessions without `turn_completed` fall back to `usage.json` turns.
+stays zero. No cache write is ever reported; xAI does not bill one.
 
-- A turn row spans every model call of the turn (`modelCalls` becomes `runs`), so
-  there is no per-request context size: no Context curve, no tier pricing, no
-  compaction markers. `logs/unified.jsonl` has per-call prompt sizes but no model or
-  cost and rotates; it is not read.
+- **Spend is never recorded.** Each model bucket carries `costUsdTicks` (10^10 per USD),
+  but that is the API list price whether or not a subscription covered the call, so
+  every token is unpriced and `$` estimates it. Pricing maps the wire ids onto their
+  cards (`grok-4.7-build` → `grok-4.7`, `-build-fast` → 2x, never onto the separate
+  `grok-build-*` models), which reproduces Grok's figure to the tick.
+- `usage.json` holds the same turns without prompt ids. Each of its turns that no log
+  record matches (same five counters, within 60 s) is added: a session an older build
+  started keeps its early turns only there. Replayed log records dedupe on `eventId`
+  plus timestamp; the id's counter restarts on resume.
+
+- `turn_completed` sums every request of the turn. The shared `logs/unified.jsonl`
+  records each request (`shell.turn.inference_done`: prompt tokens including the cache
+  read, completion including reasoning; no model, no price). A turn is split into those
+  requests only when the calls in (previous turn end, this turn end] match `modelCalls`
+  and the prompt, cache-read and completion sums exactly, and the turn has one model.
+  Otherwise (rotated log, a call the log missed, a multi-model turn) it stays one row
+  with unknown context. The log is never the ledger: totals are the same either way.
+- Split rows carry their prompt size, so they price long-context tiers and feed the
+  Context curve; `supports_context_curve` is true only when every root turn was split,
+  since an aggregate row would invent a point and a compaction marker.
 - Subagents are ordinary sessions. Only the parent's `subagents/<child>/meta.json`
   names the link; a meta naming another parent than its own directory is ignored, and
-  cycles break at the first repeat.
+  cycles break once, in sorted order, in the index every lookup shares.
+- Lookups (`recent_roots`, `root_of`) skip sessions the parse would drop: no turns
+  (launched and quit), or a fork holding only inherited turns. Otherwise `--goto` and
+  `cost` would name a session the browser does not list.
 - A fork's `summary.json` names `parent_session_id`, and its log replays the parent's
   turns under the same `prompt_id`. Turns whose prompt id an ancestor in the fork chain
   already owns are dropped (by `forked_at` for `usage.json` turns). A fork whose
