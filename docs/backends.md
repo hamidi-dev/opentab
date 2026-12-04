@@ -40,8 +40,8 @@ The optional execution readers support the TUI's nested Subagents drill:
 
 Both resolve exact root/node IDs through the root's owning leaf store and verify
 membership there. Never join by sibling or agent name; missing or ambiguous
-ownership fails closed. Local OpenCode, Claude Code, Codex, OMP, Copilot and Hermes support
-these methods; Gemini, Antigravity, Grok and Remote do not. Demo blocks the drill before
+ownership fails closed. Local OpenCode, Claude Code, Codex, OMP, Copilot, Hermes and Grok support
+these methods; Gemini, Antigravity and Remote do not. Demo blocks the drill before
 reads. Prompt/trace content stays lazy and its scoped cache is released on leaving.
 Existing root timelines and accounting are unchanged. Session Turns/Context and
 ordinary exports remain root scoped; explicitly requested nested CSV exports use
@@ -664,6 +664,14 @@ stays zero. No cache write is ever reported; xAI does not bill one.
   answer text; tool calls and thinking are omitted. Every record's `sessionId` must be
   the execution's own; a fork drops its replay of the parent (at or before
   `forked_at`). Anchors are the first chunk's line in an append-only log.
+- `context_breakdown` estimates the root's current input from `chat_history.jsonl`
+  (system prompt, prompts split from the context Grok wraps them in, assistant text,
+  tool-call arguments and results by tool, reasoning summaries) plus
+  `tool_definitions.json`; only token estimates leave the read.
+- Warm starts splice per root tree. Provenance is the tree's session files plus every
+  fork ancestor's; the shared request log is not a cache input (it changes on every
+  request; each logged request is followed by a write to its own `updates.jsonl`). A
+  changed session that some fork outside the slice descends from forces a full parse.
 - Traces read the same log lazily. Every chunk and tool call carries its request's
   `streamStartMs`; a stream belongs to the first split request that ended after it
   started, else to the turn's aggregate row. A tool call's arguments arrive on the

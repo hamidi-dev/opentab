@@ -95,8 +95,8 @@ The optional session interface extends this without making the UI format-aware:
 The node readers resolve exact root/node IDs within the owning leaf store, never
 by agent name or sibling matches; ambiguous ownership fails closed. Execution
 timelines contain only the node's own rows and prompts, with `depth=0` and original
-content keys unchanged. Local OpenCode, Claude Code, Codex, OMP, Copilot and Hermes implement
-them; Gemini, Antigravity, Grok and Remote do not, and demo blocks the nested drill.
+content keys unchanged. Local OpenCode, Claude Code, Codex, OMP, Copilot, Hermes and Grok implement
+them; Gemini, Antigravity and Remote do not, and demo blocks the nested drill.
 
 The measured Context curve uses turn token counts rather than another store
 query; `supports_context_curve` can opt out when those rows do not describe

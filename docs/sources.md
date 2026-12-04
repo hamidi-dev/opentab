@@ -76,7 +76,7 @@ headers. Copilot sessions read without the export have no Turns, Trace or Contex
 | **Turns** | The per-turn cost timeline inside a session |
 | **Trace** | One turn's narration, readable reasoning and exact tool calls and results; TUI, or opt-in web traces |
 | **Tools** | Tokens attributed to each tool call and MCP server |
-| **Context** | How the context window filled up; Claude Code and zaly also show what filled it |
+| **Context** | How the context window filled up; Claude Code, zaly and Grok Build also show what filled it |
 
 Some features depend on the harness:
 
@@ -350,7 +350,10 @@ turns on the export:
   but it is the API list price, not what a SuperGrok plan charges. Sessions show $0
   spent; `$` prices the tokens at list rates, which reproduces Grok's own figure.
 - **Traces**: narration, Grok's readable thinking summaries, and each tool call with its
-  arguments and result.
+  arguments and result. A subagent's own turns and traces open from Subagents.
+- **What filled the context**: estimated from the message list Grok actually sends
+  (`chat_history.jsonl`, after compaction), including the system prompt and the tool
+  definitions, which transcript-only harnesses cannot see.
 - **Turns** show each model request, with its real prompt size and a
   Context curve, while Grok's shared request log (`~/.grok/logs/unified.jsonl`) still
   covers the session and adds up to it exactly; otherwise a turn is one row for all of

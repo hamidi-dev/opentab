@@ -114,8 +114,8 @@ The overview counts delegations and their share of the cost, by agent and by mod
 **Received prompt** is the first message the subagent got. It is not its full system
 instructions or inherited context.
 
-Opening an execution's turns works for OpenCode, Claude Code, Codex, omp, Copilot and
-Hermes when the records survive. Gemini CLI, Antigravity, Grok Build and sessions on other
+Opening an execution's turns works for OpenCode, Claude Code, Codex, omp, Copilot,
+Hermes and Grok Build when the records survive. Gemini CLI, Antigravity and sessions on other
 machines show the summary only. Each execution's model is the one it mostly used, not
 proof it used only one. Its share comes from its own numbers, so shares can differ
 slightly from the session total.
