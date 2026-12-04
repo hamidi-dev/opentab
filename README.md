@@ -47,7 +47,7 @@ agents' history stays read-only.
 | [Copilot Chat in VS Code](https://code.visualstudio.com/docs/copilot/chat/copilot-chat) | estimated | — | ✓ | — | — | ✓ |
 | [Gemini CLI](https://github.com/google-gemini/gemini-cli) | estimated | ✓ | ✓ | ✓ | ✓ | ✓ |
 | [Antigravity](https://antigravity.google/) | estimated | ✓ | ✓ | — | ✓ | ✓ |
-| [Grok Build](https://x.ai/cli) | estimated | ✓ | ✓ | — | ✓ | ◐ |
+| [Grok Build](https://x.ai/cli) | estimated | ✓ | ✓ | ✓ | ✓ | ◐ |
 | [Hermes Agent](https://hermes-agent.nousresearch.com/) | mixed | ✓ | ◐ | ◐ | ◐ | ◐ |
 | [pi-agent](https://pi.dev) | mixed | — | ✓ | ✓ | ✓ | ✓ |
 | [omp](https://omp.sh) | mixed | ✓ | ✓ | ✓ | ✓ | ✓ |

@@ -60,7 +60,7 @@ trends. On top of that:
 | zaly | mixed | — | ✓ | ✓ | ✓ | ✓ |
 | Gemini CLI | estimated | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Antigravity | estimated | ✓ | ✓ | — | ✓ | ✓ |
-| Grok Build | estimated | ✓ | ✓ | — | ✓ | ✓ ⁶ |
+| Grok Build | estimated | ✓ | ✓ | ✓ | ✓ | ✓ ⁶ |
 | CSV / JSONL request logs | per row | — | ✓ | — | ✓ ⁴ | ✓ ⁵ |
 
 ¹ Codex logs a running total, not each request's prompt size, so no honest curve
@@ -82,7 +82,7 @@ Some features depend on the harness:
 
 | Feature | Harnesses |
 |---------|-----------|
-| Turn traces | OpenCode, Claude Code, Codex, Hermes, Copilot, pi, omp, OpenClaw, zaly, Gemini |
+| Turn traces | OpenCode, Claude Code, Codex, Hermes, Copilot, pi, omp, OpenClaw, zaly, Gemini, Grok |
 | Conversation reads, `Ctrl-F` search and `y` copy | OpenCode, Claude Code, Codex, Hermes, Copilot, pi, omp |
 | [Changes](changes.md) | OpenCode, Copilot |
 
@@ -349,7 +349,9 @@ turns on the export:
 - **Cost**: estimated. Grok stores a price per turn (the figure `grok usage` prints),
   but it is the API list price, not what a SuperGrok plan charges. Sessions show $0
   spent; `$` prices the tokens at list rates, which reproduces Grok's own figure.
-- **Missing**: traces. Turns show each model request, with its real prompt size and a
+- **Traces**: narration, Grok's readable thinking summaries, and each tool call with its
+  arguments and result.
+- **Turns** show each model request, with its real prompt size and a
   Context curve, while Grok's shared request log (`~/.grok/logs/unified.jsonl`) still
   covers the session and adds up to it exactly; otherwise a turn is one row for all of
   its requests, and that session has no Context curve.
