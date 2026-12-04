@@ -172,6 +172,7 @@ from opentab.accounting.pricing import (
     model_price,
     price_source_meta,
     reasoning_price,
+    row_context_window,
 )
 from opentab.presentation.formatting import (
     BAR_CELLS,
@@ -5304,14 +5305,14 @@ class Renderer:
         vals = [v for _r, v in pts]
         n = len(vals)
         model = pts[-1][0]["model_name"]
-        window = model_context_window(model)
+        window = row_context_window(pts[-1][0])
         final, peakv, start = vals[-1], max(vals), vals[0]
         peak_i = vals.index(peakv)
         peak_at = peak_i + 1
         # Peak percentage uses its turn's model window. Heat rows have one attribute per
         # line, so mixed-model charts scale to the final window and disclose that choice.
-        peak_window = model_context_window(pts[peak_i][0]["model_name"])
-        windows = {model_context_window(r["model_name"]) for r, _v in pts}
+        peak_window = row_context_window(pts[peak_i][0])
+        windows = {row_context_window(r) for r, _v in pts}
         # Apply the shared compaction rule to this filtered series so indices match chart columns.
         comps = [
             (j, vals[j - 1], vals[j])

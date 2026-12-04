@@ -359,6 +359,10 @@ turns on the export:
   - A subagent nests under the session that spawned it, under its agent type.
   - A forked session (`--fork-session`) copies its parent's turns. OpenTab counts them
     once, under the original, unless the original was deleted.
+  - Grok keeps sessions until `[storage] cleanup_ttl_days` is set (shell route only).
+    OpenTab and `opentab doctor` warn when any Grok config layer turns that on.
+  - The Context tab uses the window the session ran with (`signals.json`; grok-4.7
+    offers 256k or 500k). Turns show the reasoning effort when the session used one.
   - Grok runs hooks from `~/.claude/settings.json` too, so a Claude Code
     `SessionStart` hook that records the session id (for `--goto`) also fires for Grok.
 

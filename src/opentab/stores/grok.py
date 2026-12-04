@@ -8,6 +8,7 @@ import glob
 import json
 import math
 import os
+from typing import NamedTuple
 
 from opentab.accounting.models import Workflow
 from opentab.accounting.tiers import attach_node_pricing, attach_pricing
@@ -42,6 +43,73 @@ def default_grok_dir() -> str:
     # Grok resolves everything under $GROK_HOME, defaulting to ~/.grok.
     env = (os.environ.get("GROK_HOME") or "").strip()
     return env or os.path.expanduser("~/.grok")
+
+
+GROK_RETENTION_WARNING_ID = "grok-history-retention"
+_CONFIG_LAYERS = ("config.toml", "managed_config.toml", "requirements.toml")
+
+
+class GrokRetention(NamedTuple):
+    days: int | None  # the shortest cleanup any layer sets; None = cleanup off
+    path: str  # the file that set it (or the user config.toml, when none did)
+    unknown: bool  # a layer sets it to something OpenTab cannot read
+
+    @property
+    def needs_warning(self) -> bool:
+        return self.unknown or self.days is not None
+
+
+def _toml_cleanup_days(text: str) -> tuple[bool, int | None, bool]:
+    """(found, days, unreadable) for ``[storage] cleanup_ttl_days`` in one TOML file.
+
+    Python 3.9 has no tomllib, and only one key matters, so this reads table headers
+    and that key (also its dotted ``storage.cleanup_ttl_days`` spelling) by line.
+    """
+    table = ""
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("["):
+            table = line.strip("[] ").strip()
+            continue
+        key, sep, value = line.partition("=")
+        if not sep:
+            continue
+        key = key.strip().strip('"')
+        if (table, key) not in (("storage", "cleanup_ttl_days"), ("", "storage.cleanup_ttl_days")):
+            continue
+        value = value.strip()
+        try:
+            days = int(value)
+        except ValueError:
+            return True, None, True
+        return True, (days if days > 0 else None), False
+    return False, None, False
+
+
+def grok_retention(root_dir: str | None = None) -> GrokRetention:
+    """Whether Grok deletes idle sessions, read from its config layers, never changed.
+
+    Grok keeps sessions forever unless ``storage.cleanup_ttl_days`` is set (shell route
+    only). Any layer that sets it counts, and the shortest wins the warning; a value
+    that cannot be read is unknown, which warns too: the cost of a needless warning is
+    small, the cost of silent deletion is the history itself.
+    """
+    root = root_dir or default_grok_dir()
+    days, where, unknown = None, os.path.join(root, "config.toml"), False
+    for name in _CONFIG_LAYERS:
+        path = os.path.join(root, name)
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                found, value, bad = _toml_cleanup_days(fh.read())
+        except OSError:
+            continue
+        if bad:
+            unknown, where = True, path
+        elif found and value is not None and (days is None or value < days):
+            days, where = value, path
+    return GrokRetention(days, where, unknown)
 
 
 def _read_json(path: str):
@@ -97,10 +165,11 @@ def _stream_of(meta: dict, ms) -> tuple[object, float | None]:
     """
     pid = meta.get("promptId")
     start = meta.get("streamStartMs")
-    if isinstance(start, bool) or not isinstance(start, (int, float)):
-        start = ms if isinstance(ms, (int, float)) and not isinstance(ms, bool) else None
-    epoch = start / 1000.0 if start is not None and math.isfinite(start) else None
-    return (pid if isinstance(pid, str) else None), epoch
+    # No fallback to the record's own time: a chunk can land on either side of its
+    # request's logged end, so without the stream start its request is unknown.
+    if isinstance(start, bool) or not isinstance(start, (int, float)) or not math.isfinite(start):
+        return (pid if isinstance(pid, str) else None), None
+    return (pid if isinstance(pid, str) else None), start / 1000.0
 
 
 def _chunk_text(update: dict) -> str:
@@ -207,7 +276,7 @@ class GrokStore:
                     if not isinstance(rec, dict) or rec.get("msg") != "shell.turn.inference_done":
                         continue
                     sid, ctx = rec.get("sid"), rec.get("ctx")
-                    if sid not in sids or not isinstance(ctx, dict):
+                    if not isinstance(sid, str) or sid not in sids or not isinstance(ctx, dict):
                         continue
                     epoch = iso_to_epoch(str(rec.get("ts") or ""))
                     if epoch is None:
@@ -477,10 +546,45 @@ class GrokStore:
             s["task"] = " ".join(str(meta.get("description") or meta.get("prompt") or "").split())
         self._read_updates(s, text, model)
         self._read_usage_json(s, d)
+        # The window the session actually ran with (grok-4.7 offers 256k or 500k; the
+        # catalog knows only the larger), and the reasoning effort its calls used.
+        signals = _read_json(os.path.join(d, "signals.json"))
+        window = signals.get("contextWindowTokens") if isinstance(signals, dict) else None
+        s["context_window"] = (
+            window
+            if isinstance(window, int) and not isinstance(window, bool) and window > 0
+            else None
+        )
+        s["effort"] = self._session_effort(d)
         return s
 
+    @staticmethod
+    def _session_effort(d: str) -> str:
+        # chat_history.jsonl stamps each assistant message with its reasoning effort but
+        # carries no prompt id to join it to a turn. One value across the whole session
+        # labels every turn; a session that changed effort stays unknown rather than
+        # guessing which turn ran at which.
+        efforts: set[str] = set()
+        try:
+            with open(
+                os.path.join(d, "chat_history.jsonl"), encoding="utf-8", errors="replace"
+            ) as fh:
+                for line in fh:
+                    if '"reasoning_effort"' not in line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue
+                    value = rec.get("reasoning_effort") if isinstance(rec, dict) else None
+                    if isinstance(value, str) and value and rec.get("type") == "assistant":
+                        efforts.add(value)
+        except OSError:
+            return ""
+        return efforts.pop() if len(efforts) == 1 else ""
+
     def _read_updates(self, s: dict, text: str, model: str) -> None:
-        seen_calls: set[str] = set()
+        seen_calls: set[tuple] = set()
         seen_events: set[tuple[str, object]] = set()
         prompt_at: dict[object, int] = {}
         for line in text.split("\n"):
@@ -523,11 +627,13 @@ class GrokStore:
                 name = update.get("title")
                 if not isinstance(call_id, str):
                     call_id = None
-                if not isinstance(name, str) or not name or call_id in seen_calls:
-                    continue
-                if isinstance(call_id, str):
-                    seen_calls.add(call_id)
                 pid = meta.get("promptId")
+                # A replay repeats (id, prompt); an id reused after a resume is a new call.
+                opening = (call_id, pid if isinstance(pid, str) else None)
+                if not isinstance(name, str) or not name or (call_id and opening in seen_calls):
+                    continue
+                if call_id:
+                    seen_calls.add(opening)
                 s["tools"].setdefault(pid if isinstance(pid, str) else None, []).append(name)
                 epoch = iso_to_epoch(_ms_to_iso(ms))
                 if epoch is not None and isinstance(pid, str):
@@ -743,11 +849,13 @@ class GrokStore:
                 total = row["input"] + row["output"] + row["cache_read"] + row["cache_write"]
                 if total == 0:
                     continue
+                window = {"context_window": s["context_window"]} if s["context_window"] else {}
                 s["turns"].append(
                     {
                         "depth": 0,
                         "agent": "-",
-                        "effort": "",
+                        "effort": s["effort"],
+                        **window,
                         "model_name": model,
                         "cost": 0.0,  # Grok's price is list price, not spend; "$" estimates it
                         "reasoning": 0,
@@ -765,13 +873,16 @@ class GrokStore:
     @staticmethod
     def _content_key(s: dict, stream: tuple[object, float | None]) -> str:
         """The Turns row a request stream belongs to: the first split request that ended
-        after the stream started, else the turn's one aggregate row."""
+        after the stream started, or the turn's one aggregate row; "" when unknown (a
+        split turn's record without a stream start, or one starting after every end)."""
         pid, start = stream
         if not isinstance(pid, str):
             return ""
         ends = s["call_ends"].get(pid)
         if not ends:
             return f"{s['sid']}:{pid}"
+        if start is None or start > ends[-1]:
+            return ""
         n = next(
             (i for i, end in enumerate(ends) if start is not None and end >= start), len(ends) - 1
         )
@@ -1097,6 +1208,7 @@ class GrokStore:
 
     def _trace_session(self, s: dict, text: str, trace: TraceContent) -> None:
         calls: dict[str, dict] = {}
+        openings: set[tuple] = set()  # (tool call id, prompt id) already opened
         open_text: dict[str, dict] = {}  # content key -> the event chunks append to
         owned = {row.get("content_key") for row in s["turns"] if row.get("content_key")}
         for line in text.split("\n"):
@@ -1143,6 +1255,11 @@ class GrokStore:
             if kind not in ("agent_message_chunk", "agent_thought_chunk", "tool_call"):
                 continue
             key = self._content_key(s, _stream_of(meta, ms))
+            if kind == "tool_call" and isinstance(update.get("toolCallId"), str):
+                # An id can come back after a resume. Its newest opening owns the later
+                # updates, even when that opening is not collected: unbind the old one.
+                if (update.get("toolCallId"), meta.get("promptId")) not in openings:
+                    calls.pop(update.get("toolCallId"), None)
             # A fork replays its parent's log: only rows this session owns get a trace.
             if key not in owned or not trace.accepts(key):
                 continue
@@ -1150,12 +1267,15 @@ class GrokStore:
             if kind == "tool_call":
                 open_text.pop(key, None)
                 call_id = update.get("toolCallId")
+                opening = (call_id, meta.get("promptId"))
+                # A replayed record repeats (id, prompt); a reused id has a new prompt.
                 if (
                     not isinstance(call_id, str)
-                    or call_id in calls
+                    or opening in openings
                     or len(events) >= trace.event_limit
                 ):
                     continue
+                openings.add(opening)
                 head, params_ = trace.arguments(update.get("rawInput"))
                 event = {
                     "kind": "tool",

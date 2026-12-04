@@ -31,6 +31,7 @@ from opentab.accounting.pricing import (
     model_tiers,
     price_source_meta,
     reasoning_price,
+    row_context_window,
 )
 from opentab.accounting.tiers import (
     detail_api_cost,
@@ -673,6 +674,7 @@ def session_extras(app: App, workflow_id: str, *, traces: bool = False) -> dict:
         points = []
         windows = set()
         model = ""
+        last_window = 0
         for r in turn_rows:
             if r.get("depth"):
                 continue
@@ -681,10 +683,9 @@ def session_extras(app: App, workflow_id: str, *, traces: bool = False) -> dict:
                 continue
             model = r.get("model_name") or model
             # Model switches require each point's own window for an honest peak percentage.
-            points.append(
-                {"t": (r.get("time") or "")[5:16], "v": int(size), "w": model_context_window(model)}
-            )
-            windows.add(model_context_window(model))
+            last_window = row_context_window({**r, "model_name": model})
+            points.append({"t": (r.get("time") or "")[5:16], "v": int(size), "w": last_window})
+            windows.add(last_window)
         if points:
             comp = []
             if app.session_supports_context(workflow_id):
@@ -700,7 +701,7 @@ def session_extras(app: App, workflow_id: str, *, traces: bool = False) -> dict:
                 ]
             context = {
                 "model": model,
-                "window": model_context_window(model),
+                "window": last_window or model_context_window(model),
                 "mixedWindows": len(windows) > 1,
                 "points": points,
                 "comp": comp,

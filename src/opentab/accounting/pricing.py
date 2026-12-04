@@ -1028,6 +1028,18 @@ def model_context_window(name: str) -> int:
     )
 
 
+def row_context_window(row: dict) -> int:
+    """The window a turn actually ran with: the harness's own record, else the model's.
+
+    A model can offer several windows (grok-4.7: 256k or 500k) and the catalog knows
+    only the largest; a harness that records the session's choice must win.
+    """
+    value = row.get("context_window")
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return model_context_window(str(row.get("model_name") or ""))
+
+
 # Argument-order labels. Input is the uncached residual, disjoint from cache reads/writes;
 # reasoning bills at output rates (or a card's own reasoning rate) as its own category.
 TOKEN_TYPES = ("Uncached input", "Output", "Reasoning", "Cache read", "Cache write")

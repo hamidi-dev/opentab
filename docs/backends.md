@@ -652,6 +652,13 @@ stays zero. No cache write is ever reported; xAI does not bill one.
   source was deleted keeps the copies as the only record.
 - Tool names come from `tool_call` titles, keyed to their turn by `_meta.promptId`;
   repeated call ids count once.
+- `signals.json` `contextWindowTokens` is the window the session ran with; rows carry it
+  as `context_window`, which `row_context_window()` prefers over the catalog's largest.
+  Effort comes from `chat_history.jsonl` assistant records only when the whole session
+  used one value; they carry no prompt id to join a mixed session per turn.
+- Retention: `storage.cleanup_ttl_days` in `config.toml`, `managed_config.toml` or
+  `requirements.toml` deletes idle session folders. `grok_retention()` reads them by
+  line (no tomllib on 3.9); the shortest positive value warns, an unreadable one warns.
 - Traces read the same log lazily. Every chunk and tool call carries its request's
   `streamStartMs`; a stream belongs to the first split request that ended after it
   started, else to the turn's aggregate row. A tool call's arguments arrive on the
