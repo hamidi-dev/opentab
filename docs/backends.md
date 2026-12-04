@@ -659,6 +659,11 @@ stays zero. No cache write is ever reported; xAI does not bill one.
 - Retention: `storage.cleanup_ttl_days` in `config.toml`, `managed_config.toml` or
   `requirements.toml` deletes idle session folders. `grok_retention()` reads them by
   line (no tomllib on 3.9); the shortest positive value warns, an unreadable one warns.
+- Conversation reads (search, `y`, MCP) are a fresh read of the selected execution's
+  `updates.jsonl`: one record per prompt (`promptIndex`) and per request stream of
+  answer text; tool calls and thinking are omitted. Every record's `sessionId` must be
+  the execution's own; a fork drops its replay of the parent (at or before
+  `forked_at`). Anchors are the first chunk's line in an append-only log.
 - Traces read the same log lazily. Every chunk and tool call carries its request's
   `streamStartMs`; a stream belongs to the first split request that ended after it
   started, else to the turn's aggregate row. A tool call's arguments arrive on the

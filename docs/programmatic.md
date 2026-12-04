@@ -206,7 +206,7 @@ before any remote connection.
 ### Reading conversation records
 
 `sessions conversation` reads the user and assistant text of one session, from local
-OpenCode, Claude Code, Codex, Hermes, Copilot, pi and omp records. It reads records in
+OpenCode, Claude Code, Codex, Hermes, Copilot, pi, omp and Grok records. It reads records in
 order; to find something, use [conversation search](conversation-search.md). Tools,
 reasoning and attachments are not included; use the turn content above for those.
 

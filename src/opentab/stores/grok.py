@@ -8,6 +8,7 @@ import glob
 import json
 import math
 import os
+from pathlib import Path
 from typing import NamedTuple
 
 from opentab.accounting.models import Workflow
@@ -1309,6 +1310,137 @@ class GrokStore:
                     event["text"], event["dropped"] = trace.clip(event.pop("_raw"), TRACE_TEXT_CAP)
         for key in [k for k, v in trace.items() if not v]:
             del trace[key]
+
+    # ---- conversation reads -------------------------------------------------
+    # A separate, fresh path for search, `y` copy and the MCP conversation tools: it
+    # never touches the accounting parse, and nothing it reads is cached.
+
+    def _conversation_tree(self, root_id: str) -> tuple[dict[str, str], dict]:
+        """({sid: dir} of the root's tree, {sid: parent or None}) when root_id is a root."""
+        from opentab.conversations.reader import ConversationError
+
+        if not isinstance(root_id, str) or self._dir_of(root_id) is None:
+            raise ConversationError("not_found", "The exact root session was not found.")
+        dirs, parents, _metas = self._index()
+        if self._walk_to_root(root_id, parents, dirs) != root_id:
+            raise ConversationError("invalid_execution", "The session is a subagent, not a root.")
+        members = self._subtree(root_id, dirs, parents)
+        tree = {sid: (parents.get(sid) if sid != root_id else None) for sid in members}
+        return {sid: dirs[sid] for sid in members}, tree
+
+    def supports_conversation(self, sid: str) -> bool:
+        return bool(not self.demo and isinstance(sid, str) and self._dir_of(sid))
+
+    def conversation_manifest(self, root_id: str):
+        from opentab.conversations.reader import ConversationError, source_manifest
+
+        if self.demo:
+            return None
+        try:
+            dirs, _tree = self._conversation_tree(root_id)
+        except ConversationError:
+            return None
+        paths = []
+        for d in dirs.values():
+            paths += [os.path.join(d, UPDATES), os.path.join(d, SUMMARY)]
+            paths += glob.glob(os.path.join(glob.escape(d), "subagents", "*", "meta.json"))
+        return source_manifest([p for p in paths if os.path.exists(p)])
+
+    def conversation_source(self, root_id: str, execution_id: str | None = None) -> dict:
+        """The selected execution's own prompts and answers, one record per prompt and
+        per model request (chunks joined), from its log as it stands now."""
+        from opentab.conversations.reader import (
+            ConversationError,
+            execution_tree,
+            finish_source,
+            read_jsonl,
+            source_key,
+        )
+
+        if self.demo:
+            raise ConversationError("unavailable", "Conversation content is disabled in demo mode.")
+        selected = root_id if execution_id is None else execution_id
+        if not isinstance(selected, str) or not selected:
+            raise ConversationError("invalid_execution", "An exact session ID is required.")
+        dirs, tree = self._conversation_tree(root_id)
+        executions = execution_tree(tree, root_id, selected)
+        path = os.path.join(dirs[selected], UPDATES)
+        summary = _read_json(os.path.join(dirs[selected], SUMMARY))
+        summary = summary if isinstance(summary, dict) else {}
+        fork_parent = summary.get("parent_session_id")
+        forked_at = iso_to_epoch(str(summary.get("forked_at") or ""))
+        all_dirs, _parents, _metas = self._index()
+        cutoff_ms = (
+            forked_at * 1000.0
+            if isinstance(fork_parent, str) and fork_parent in all_dirs and forked_at
+            else None
+        )
+        located, _digest, limitations = read_jsonl([path])
+        limitations = list(limitations) + [
+            "Prompts and answer text only; tool calls, tool results and thinking are omitted.",
+            "An answer is one model request's text; a turn can hold several.",
+            "User-role text is what the harness recorded as the prompt, not necessarily typed.",
+        ]
+        if cutoff_ms is not None:
+            limitations.append("A fork's copy of its parent's history is omitted; read the parent.")
+        origin = source_key(Path(path))
+        records: list[dict] = []
+        open_at: dict[tuple, dict] = {}
+        for _path, line_no, rec in located:
+            params = rec.get("params")
+            update = params.get("update") if isinstance(params, dict) else None
+            if not isinstance(update, dict):
+                continue
+            kind = update.get("sessionUpdate")
+            if kind not in ("user_message_chunk", "agent_message_chunk"):
+                continue
+            if params.get("sessionId") != selected:
+                raise ConversationError(
+                    "ambiguous_execution", "A record has foreign session ownership."
+                )
+            piece = _chunk_text(update)
+            if not piece:
+                continue
+            meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
+            ms = meta.get("agentTimestampMs")
+            ms = ms if isinstance(ms, (int, float)) and not isinstance(ms, bool) else None
+            if cutoff_ms is not None and (ms is None or ms <= cutoff_ms):
+                continue
+            if kind == "user_message_chunk":
+                umeta = update.get("_meta") if isinstance(update.get("_meta"), dict) else {}
+                index = umeta.get("promptIndex")
+                group = (
+                    "user",
+                    index if isinstance(index, int) and not isinstance(index, bool) else line_no,
+                )
+                role = "user"
+            else:
+                pid, start = _stream_of(meta, ms)
+                group = ("assistant", pid, start if start is not None else line_no)
+                role = "assistant"
+            current = open_at.get(group)
+            if current is None:
+                # The first chunk's line is a stable anchor for as long as the log is
+                # only appended to, which is how Grok writes it.
+                mid = f"{selected}:{line_no}"
+                record_id = "grok:" + mid
+                current = {
+                    "id": record_id,
+                    "message_id": mid,
+                    "record_id": mid,
+                    "execution_id": selected,
+                    "role": role,
+                    "timestamp": ms,
+                    "origin": "recorded-message",
+                    "source": {"source_key": origin, "line": line_no},
+                    "parts": [{"id": record_id + ":text", "text": ""}],
+                }
+                open_at[group] = current
+                records.append(current)
+            current["parts"][0]["text"] += piece
+        return finish_source(
+            records, selected, executions, limitations, "updates.jsonl: line", binding=origin
+        )
 
     def supports_turn_content(self, workflow_id: str) -> bool:
         return any(row.get("content_key") for row in self._subtree_turns(workflow_id))

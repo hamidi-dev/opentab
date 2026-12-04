@@ -83,7 +83,7 @@ Some features depend on the harness:
 | Feature | Harnesses |
 |---------|-----------|
 | Turn traces | OpenCode, Claude Code, Codex, Hermes, Copilot, pi, omp, OpenClaw, zaly, Gemini, Grok |
-| Conversation reads, `Ctrl-F` search and `y` copy | OpenCode, Claude Code, Codex, Hermes, Copilot, pi, omp |
+| Conversation reads, `Ctrl-F` search and `y` copy | OpenCode, Claude Code, Codex, Hermes, Copilot, pi, omp, Grok |
 | [Changes](changes.md) | OpenCode, Copilot |
 
 Traces load when you open them. Web traces require `--allow-raw-content`, and

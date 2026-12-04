@@ -228,7 +228,7 @@ one, `y` still copies the command.
 calls, reasoning, system messages and attachments. Inside a turn, `y` copies the
 selected tool call instead.
 
-It works for OpenCode, Claude Code, Codex, Hermes, Copilot, pi and omp, and needs no
+It works for OpenCode, Claude Code, Codex, Hermes, Copilot, pi, omp and Grok, and needs no
 search index. Prompts hidden with `Ctrl-P` are copied as you wrote them.
 It reads what the harness kept at that moment: deleted history is gone, and branches
 or repeated prompts it kept can appear.

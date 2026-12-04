@@ -134,13 +134,23 @@ def test_conversation_all_builds_only_present_supported_readers():
         patch.object(
             ot.sources,
             "available_sources",
-            return_value=["opencode", "hermes", "claude", "csv", "codex", "copilot", "pi", "omp"],
+            return_value=[
+                "opencode",
+                "hermes",
+                "claude",
+                "csv",
+                "codex",
+                "copilot",
+                "pi",
+                "omp",
+                "grok",
+            ],
         ),
         patch.object(ot.sources, "make_store", side_effect=make_store),
     ):
         store, _ = ot.sources._build_store(args, "all")
 
-    assert built == ["opencode", "hermes", "claude", "codex", "copilot", "pi", "omp"]
+    assert built == ["opencode", "hermes", "claude", "codex", "copilot", "pi", "omp", "grok"]
     assert {row.id for row in store.workflows()} == ot.sources.CONVERSATION_SOURCES
 
 
