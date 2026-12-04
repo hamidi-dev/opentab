@@ -23,6 +23,7 @@ from opentab.stores.combined import CombinedStore, load_workflows
 from opentab.stores.copilot import CopilotStore
 from opentab.stores.csv_source import CsvStore
 from opentab.stores.gemini import GeminiStore, default_gemini_dir
+from opentab.stores.grok import GrokStore, default_grok_dir
 from opentab.stores.hermes import HermesStore
 from opentab.stores.jsonl_source import JsonlStore
 from opentab.stores.omp import OmpStore
@@ -100,6 +101,11 @@ def _default_gemini_dir() -> str:
     return default_gemini_dir()
 
 
+def _default_grok_dir() -> str:
+    # Store-owned resolution: $GROK_HOME, default ~/.grok.
+    return default_grok_dir()
+
+
 def _default_zaly_dir() -> str:
     # Store-owned resolution keeps Zaly's data and auth-state conventions together.
     return default_zaly_data_dir()
@@ -120,6 +126,7 @@ _PATH_SLOT = {
     "zaly": "zaly_dir",
     "gemini": "gemini_dir",
     "antigravity": "antigravity_dir",
+    "grok": "grok_dir",
 }
 
 
@@ -285,6 +292,14 @@ def _gemini_available(root_dir: str) -> bool:
     return False
 
 
+def _grok_available(root_dir: str) -> bool:
+    # A session directory is the unit Grok writes; an install that never ran a prompt
+    # has a sessions/ folder holding only the search index, which proves nothing.
+    if not root_dir or not os.path.isdir(root_dir):
+        return False
+    return GrokStore(root_dir, argparse.Namespace()).has_sessions()
+
+
 def _antigravity_available(root_dir: str) -> bool:
     if not root_dir or not os.path.isdir(root_dir):
         return False
@@ -356,6 +371,7 @@ SOURCE_LABELS = {
     "zaly": "Zaly",
     "gemini": "Gemini",
     "antigravity": "Antigravity",
+    "grok": "Grok",
     "all": "all",
 }
 
@@ -376,6 +392,7 @@ RESUME_COMMANDS = {
     "Zaly": "zaly --session",
     "Gemini": "gemini --resume",
     "Antigravity": "antigravity",
+    "Grok": "grok --resume",
 }
 
 
@@ -398,6 +415,7 @@ def _detect_fingerprint(args: argparse.Namespace) -> tuple:
             "zaly_dir",
             "gemini_dir",
             "antigravity_dir",
+            "grok_dir",
         )
     ) + (os.environ.get("COPILOT_OTEL_FILE_EXPORTER_PATH", ""),)
 
@@ -441,6 +459,8 @@ def available_sources(args: argparse.Namespace) -> list[str]:
         keys.append("gemini")
     if _antigravity_available(getattr(args, "antigravity_dir", "")):
         keys.append("antigravity")
+    if _grok_available(getattr(args, "grok_dir", "")):
+        keys.append("grok")
     args._available_sources = (fp, keys)
     return list(keys)
 
@@ -734,6 +754,14 @@ def _build_store(args: argparse.Namespace, key: str) -> tuple[object, str]:
             AntigravityStore(args.antigravity_dir, args),
             "OpenTab: loading Antigravity conversations…\r",
         )
+    if key == "grok":
+        if not _grok_available(getattr(args, "grok_dir", "")):
+            raise SystemExit(
+                "No Grok Build sessions found. Point --grok-dir (or $GROK_HOME) at a Grok "
+                "home holding sessions/*/*/summary.json "
+                f"(looked in {getattr(args, 'grok_dir', '')})."
+            )
+        return GrokStore(args.grok_dir, args), "OpenTab: loading Grok sessions…\r"
     kind, problem = opencode_db_verdict(args.db)
     if kind:
         raise SystemExit(problem)

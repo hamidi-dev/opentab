@@ -41,7 +41,7 @@ The optional execution readers support the TUI's nested Subagents drill:
 Both resolve exact root/node IDs through the root's owning leaf store and verify
 membership there. Never join by sibling or agent name; missing or ambiguous
 ownership fails closed. Local OpenCode, Claude Code, Codex, OMP, Copilot and Hermes support
-these methods; Gemini, Antigravity and Remote do not. Demo blocks the drill before
+these methods; Gemini, Antigravity, Grok and Remote do not. Demo blocks the drill before
 reads. Prompt/trace content stays lazy and its scoped cache is released on leaving.
 Existing root timelines and accounting are unchanged. Session Turns/Context and
 ordinary exports remain root scoped; explicitly requested nested CSV exports use
@@ -609,6 +609,31 @@ bounds-checks values and stops at unreadable data rather than taking down the ha
 Missing generation timestamps remain unknown, not the session's start time.
 Activity considers the database WAL too. Older desktop `.pb` conversations are
 unsupported; unreadable blobs and unfamiliar schemas can leave usage unreported.
+
+## Grok Build
+
+Reader: [`stores/grok.py`](../src/opentab/stores/grok.py)
+
+Every session is a directory under `sessions/<url-encoded cwd>/`. `updates.jsonl` is
+the authoritative ACP log: `turn_completed` closes each turn with its usage split by
+model, each with its own `costUsdTicks` (10^10 per USD, list price; positive values are
+recorded spend). `inputTokens` includes `cachedReadTokens` and output includes reasoning
+(`totalTokens = input + output`), so uncached input is the difference and `reasoning`
+stays zero. Sessions without `turn_completed` fall back to `usage.json` turns.
+
+- A turn row spans every model call of the turn (`modelCalls` becomes `runs`), so
+  there is no per-request context size: no Context curve, no tier pricing, no
+  compaction markers. `logs/unified.jsonl` has per-call prompt sizes but no model or
+  cost and rotates; it is not read.
+- Subagents are ordinary sessions. Only the parent's `subagents/<child>/meta.json`
+  names the link; a meta naming another parent than its own directory is ignored, and
+  cycles break at the first repeat.
+- A fork's `summary.json` names `parent_session_id`, and its log replays the parent's
+  turns under the same `prompt_id`. Turns whose prompt id an ancestor in the fork chain
+  already owns are dropped (by `forked_at` for `usage.json` turns). A fork whose
+  source was deleted keeps the copies as the only record.
+- Tool names come from `tool_call` titles, keyed to their turn by `_meta.promptId`;
+  repeated call ids count once.
 
 ## CSV and JSONL request logs
 

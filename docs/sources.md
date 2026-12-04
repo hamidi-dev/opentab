@@ -26,6 +26,7 @@ than one harness present, it **merges all of them**. Press `H` anywhere to switc
 | [zaly](#zaly) | `zaly` | `~/.local/share/zaly` | `--zaly-dir`, `$ZALY_DATA`, `$ZALY_ROOT` |
 | [Gemini CLI](#gemini-cli) | `gemini` | `~/.gemini` | `--gemini-dir`, `$GEMINI_CLI_HOME` |
 | [Antigravity](#antigravity) | `antigravity` | `~/.gemini` | `--antigravity-dir`, `$GEMINI_CLI_HOME` |
+| [Grok Build](#grok-build) | `grok` | `~/.grok` | `--grok-dir`, `$GROK_HOME` |
 | [CSV / JSONL logs](#csv--jsonl-request-logs) | — | `~/.local/share/opentab/requests.csv` / `.jsonl` | `--csv`, `--jsonl` |
 | All of the above, merged | `all` | | |
 
@@ -59,10 +60,11 @@ trends. On top of that:
 | zaly | mixed | — | ✓ | ✓ | ✓ | ✓ |
 | Gemini CLI | estimated | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Antigravity | estimated | ✓ | ✓ | — | ✓ | ✓ |
+| Grok Build | recorded | ✓ | ✓ | — | ✓ | — ¹ |
 | CSV / JSONL request logs | per row | — | ✓ | — | ✓ ⁴ | ✓ ⁵ |
 
-¹ Codex logs a running total, not each request's prompt size, so no honest curve
-exists. ² Only for sessions still covered by Hermes' rotating agent log.
+¹ Codex and Grok log per-turn totals, not each request's prompt size, so no honest
+curve exists. ² Only for sessions still covered by Hermes' rotating agent log.
 ³ When matching saved session events are kept; otherwise Turns have no prompt
 headers. Copilot sessions read without the export have no Turns, Trace or Context. ⁴ With a `tool` column. ⁵ Only with a real `session_id` column.
 
@@ -335,6 +337,24 @@ turns on the export:
     was given.
   - Projects come from the workspace, folded to the git root; the title is your first
     message.
+
+## [Grok Build](https://x.ai/cli)
+
+*Session directories · recorded*
+
+- **Reads** `~/.grok/sessions/<project>/<session id>/` (`--grok-dir`, honors
+  `$GROK_HOME`), read-only: `summary.json`, the `updates.jsonl` session log, and
+  `usage.json` for older sessions without per-turn records.
+- **Cost**: recorded. Grok stores each turn's price per model (`costUsdTicks`, the same
+  figure `grok usage` prints); a turn it records at $0 stays unpriced for `$`.
+- **Missing**: Context curve and traces. A Turns row is one prompt's whole turn, which
+  can span several model calls.
+- **Good to know**:
+  - A subagent nests under the session that spawned it, under its agent type.
+  - A forked session (`--fork-session`) copies its parent's turns. OpenTab counts them
+    once, under the original, unless the original was deleted.
+  - Grok runs hooks from `~/.claude/settings.json` too, so a Claude Code
+    `SessionStart` hook that records the session id (for `--goto`) also fires for Grok.
 
 ## CSV / JSONL request logs
 

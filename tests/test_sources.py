@@ -74,6 +74,7 @@ def test_explicit_backend_selection_reports_missing_data_instead_of_opening_othe
             "zaly_dir",
             "gemini_dir",
             "antigravity_dir",
+            "grok_dir",
         ):
             setattr(args, name, os.path.join(tmp, "missing", name))
         args.copilot_dirs, args.vscode_dirs = [], []
@@ -89,6 +90,7 @@ def test_explicit_backend_selection_reports_missing_data_instead_of_opening_othe
             "zaly",
             "gemini",
             "antigravity",
+            "grok",
         ):
             try:
                 ot.sources._build_store(args, key)
@@ -539,6 +541,7 @@ def _no_history_args(tmp, extra=()):
         "zaly_dir",
         "gemini_dir",
         "antigravity_dir",
+        "grok_dir",
         "copilot_dir",
         "vscode_dir",
     ):
