@@ -25,6 +25,9 @@ from opentab.util import (
     TRACE_TEXT_CAP,
     LazyStatusRoot,
     TraceContent,
+    context_add,
+    context_rows,
+    est_tokens,
     git_root,
     read_files_parallel,
     safe_int,
@@ -32,6 +35,7 @@ from opentab.util import (
 )
 
 UPDATES = "updates.jsonl"
+CHAT_HISTORY = "chat_history.jsonl"
 USAGE = "usage.json"
 SUMMARY = "summary.json"
 UNKNOWN_MODEL = "unknown (not recorded)"
@@ -173,6 +177,19 @@ def _stream_of(meta: dict, ms) -> tuple[object, float | None]:
     return (pid if isinstance(pid, str) else None), start / 1000.0
 
 
+def _message_text(content) -> str:
+    # chat_history content is a string or a list of {"type": "text", "text": ...} parts.
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            part["text"]
+            for part in content
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
+        )
+    return ""
+
+
 def _chunk_text(update: dict) -> str:
     content = update.get("content")
     text = content.get("text") if isinstance(content, dict) else None
@@ -299,13 +316,26 @@ class GrokStore:
             rows.sort()
         return out
 
+    @staticmethod
+    def _dir_inputs(d: str) -> list[str]:
+        out = [os.path.join(d, name) for name in (SUMMARY, UPDATES, USAGE)]
+        out.extend(sorted(glob.glob(os.path.join(glob.escape(d), "subagents", "*", "meta.json"))))
+        return out
+
     def cache_inputs(self) -> list[str]:
-        out: list[str] = self._log_files()
+        # The shared request log is deliberately not an input. It changes on every Grok
+        # request, so fingerprinting it would make every start a full parse (and tie
+        # every session into one splice component). Each logged request is followed by
+        # a write to its own session's updates.jsonl (its turn_completed lands 0.06-3.3
+        # s later), which is what invalidates the rows the request can change.
+        # Trade-off, on purpose: when the log rotates away an INACTIVE session's
+        # requests, a warm cache keeps that session's per-request split (and its
+        # long-context pricing) while a full parse falls back to one aggregate row. The
+        # cached answer is the more accurate one, like rows that outlive a harness's
+        # own history deletion.
+        out: list[str] = []
         for d in self._session_dirs():
-            out.extend(os.path.join(d, name) for name in (SUMMARY, UPDATES, USAGE))
-            out.extend(
-                sorted(glob.glob(os.path.join(glob.escape(d), "subagents", "*", "meta.json")))
-            )
+            out.extend(self._dir_inputs(d))
         return out
 
     def _git_root(self, cwd: str) -> str:
@@ -571,18 +601,20 @@ class GrokStore:
                 os.path.join(d, "chat_history.jsonl"), encoding="utf-8", errors="replace"
             ) as fh:
                 for line in fh:
-                    if '"reasoning_effort"' not in line:
+                    if '"assistant"' not in line:
                         continue
                     try:
                         rec = json.loads(line)
                     except ValueError:
                         continue
-                    value = rec.get("reasoning_effort") if isinstance(rec, dict) else None
-                    if isinstance(value, str) and value and rec.get("type") == "assistant":
-                        efforts.add(value)
+                    if not isinstance(rec, dict) or rec.get("type") != "assistant":
+                        continue
+                    value = rec.get("reasoning_effort")
+                    # A message without one is a disagreement, not an abstention.
+                    efforts.add(value if isinstance(value, str) and value else "")
         except OSError:
             return ""
-        return efforts.pop() if len(efforts) == 1 else ""
+        return efforts.pop() if len(efforts) == 1 else ""  # "" also when none had one
 
     def _read_updates(self, s: dict, text: str, model: str) -> None:
         seen_calls: set[tuple] = set()
@@ -1034,7 +1066,87 @@ class GrokStore:
     def workflows(self) -> list[Workflow]:
         self._sessions = None  # reload (r) re-reads fresh
         self._git_root_cache.clear()
-        sessions = self._parse()
+        return self._workflow_rows(self._parse())
+
+    @staticmethod
+    def sort_workflows(rows: list[Workflow]) -> list[Workflow]:
+        # The one row order, shared by a full parse and CachedStore's splice.
+        return sorted(rows, key=lambda w: (w.total_cost, w.total_tokens, w.id), reverse=True)
+
+    def _tree_files(self, root: str, sessions: dict, dirs: dict[str, str]) -> list[str]:
+        # Every file a root's rows were built from: its whole tree, plus each fork
+        # ancestor's files, since inherited turns are dropped by what the parent owns.
+        files: set[str] = set()
+        members = [root] + [k for k, _d in self._descendants(sessions, root)]
+        for sid in members:
+            files.update(self._dir_inputs(sessions[sid]["dir"]))
+            parent, seen = sessions[sid]["fork_parent"], {sid}
+            while isinstance(parent, str) and parent in dirs and parent not in seen:
+                seen.add(parent)
+                files.update(self._dir_inputs(dirs[parent]))
+                summary = _read_json(os.path.join(dirs[parent], SUMMARY))
+                parent = summary.get("parent_session_id") if isinstance(summary, dict) else None
+        return sorted(f for f in files if os.path.exists(f))
+
+    def cache_provenance(self) -> dict[str, list[str]]:
+        """root id -> the files that produced its rows, for the last full parse."""
+        if not self._sessions:
+            return {}
+        dirs = {os.path.basename(d): d for d in self._session_dirs()}
+        return {
+            sid: self._tree_files(sid, self._sessions, dirs)
+            for sid, s in self._sessions.items()
+            if not s["is_child"]
+        }
+
+    def parse_subset(self, paths: list[str]) -> tuple[list[Workflow], list[dict], dict] | None:
+        """(workflows, model rows, provenance) for the trees the changed files touch,
+        or None to make the caller parse everything. Never fills self._sessions."""
+        if self.demo:
+            return None
+        dirs, parents, metas = self._index()
+        by_dir = {d: sid for sid, d in dirs.items()}
+        touched: set[str] = set()
+        for path in paths:
+            d = os.path.dirname(path)
+            if os.path.basename(path) == "meta.json":
+                d = os.path.dirname(os.path.dirname(os.path.dirname(path)))
+            sid = by_dir.get(d)
+            if sid is None:
+                return None  # a file outside every known session: not a slice we can make
+            touched.add(sid)
+        roots = {self._walk_to_root(sid, parents, dirs) for sid in touched}
+        wanted: set[str] = set()
+        for root in roots:
+            wanted |= self._subtree(root, dirs, parents)
+        # Every session the slice parses must be one whose files the caller handed
+        # over. One that is not was pulled in from outside -- a cached root that a new
+        # subagent link just made someone's child -- and its own cached row would
+        # survive beside the tree that now contains it. Parse everything instead.
+        given = {os.path.abspath(p) for p in paths}
+        for sid in wanted:
+            if not any(os.path.abspath(f) in given for f in self._dir_inputs(dirs[sid])):
+                return None
+        sessions = self._parse_dirs({sid: dirs[sid] for sid in wanted}, dirs, parents, metas)
+        # A session another tree's fork depends on changed: that fork's rows changed too,
+        # and it is outside this slice. Rare; parse everything rather than miss it.
+        for sid, d in dirs.items():
+            if sid in wanted:
+                continue
+            summary = _read_json(os.path.join(d, SUMMARY))
+            parent = summary.get("parent_session_id") if isinstance(summary, dict) else None
+            if parent in wanted:
+                return None
+        rows = self._workflow_rows(sessions)
+        models = [r for s in sessions.values() if not s["is_child"] for r in s["model_rows"]]
+        prov = {
+            sid: self._tree_files(sid, sessions, dirs)
+            for sid, s in sessions.items()
+            if not s["is_child"]
+        }
+        return rows, models, prov
+
+    def _workflow_rows(self, sessions: dict[str, dict]) -> list[Workflow]:
         rows = []
         for sid, s in sessions.items():
             if s["is_child"]:
@@ -1068,8 +1180,7 @@ class GrokStore:
             )
         if self.demo:
             rows = [scramble_workflow(w, self.demo_scale, self.demo_cats) for w in rows]
-        rows.sort(key=lambda w: (w.total_cost, w.total_tokens, w.id), reverse=True)
-        return rows
+        return self.sort_workflows(rows)
 
     def summary(self, workflows: list[Workflow]) -> dict[str, int | float]:
         return {
@@ -1150,12 +1261,16 @@ class GrokStore:
         s = self._parse().get(workflow_id)
         if not s:
             return []
-        prompts = sorted(s["prompts"], key=lambda p: p["ts"])
+        return self._timeline(workflow_id, s["prompts"], self._subtree_turns(workflow_id))
+
+    @staticmethod
+    def _timeline(owner: str, prompts: list[dict], turns: list[dict]) -> list[dict]:
+        prompts = sorted(prompts, key=lambda p: p["ts"])
         out = []
         pi, cur_id, cur_title, cur_full = 0, "", "", ""
-        for t in sorted(self._subtree_turns(workflow_id), key=lambda r: r["ts"]):
+        for t in sorted(turns, key=lambda r: r["ts"]):
             while pi < len(prompts) and prompts[pi]["ts"] <= t["ts"]:
-                cur_id = f"{workflow_id}:{pi}"
+                cur_id = f"{owner}:{pi}"
                 cur_full = prompts[pi]["title"]
                 cur_title = _clean_prompt(cur_full)
                 pi += 1
@@ -1166,6 +1281,151 @@ class GrokStore:
             r["prompt_title"] = cur_title
             r["prompt_full"] = cur_full
             out.append(r)
+        return out
+
+    # ---- what filled the window ----------------------------------------------
+
+    def supports_context(self, workflow_id: str) -> bool:
+        s = self._parse().get(workflow_id)
+        return bool(s and os.path.exists(os.path.join(s["dir"], CHAT_HISTORY)))
+
+    def context_breakdown(self, workflow_id: str) -> list[dict]:
+        """Estimated composition of the root's current model input (a lazy read).
+
+        chat_history.jsonl is the message list Grok sends, compaction included, so it
+        describes the window as it stands, not everything ever said. Unlike transcript
+        harnesses it holds the system prompt, and tool_definitions.json the tool
+        schemas, so those are counted too. Only token estimates leave this method.
+        """
+        s = self._parse().get(workflow_id)
+        if not s:
+            return []
+        ctx: dict = {}
+        prompts = {" ".join(p["title"].split()) for p in s["prompts"]}
+        names: dict[str, str] = {}
+        try:
+            fh = open(os.path.join(s["dir"], CHAT_HISTORY), encoding="utf-8", errors="replace")
+        except OSError:
+            return []
+        with fh:
+            for line in fh:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                kind = rec.get("type")
+                if kind == "system":
+                    context_add(
+                        ctx, "system prompt", "", est_tokens(_message_text(rec.get("content")))
+                    )
+                elif kind == "user":
+                    # Grok wraps the typed prompt in injected context (environment,
+                    # rules, reminders) inside one user message: split the two.
+                    text = _message_text(rec.get("content"))
+                    flat = " ".join(text.split())
+                    typed = max((p for p in prompts if p and p in flat), key=len, default="")
+                    context_add(ctx, "user prompts", "", est_tokens(typed))
+                    rest = len(flat) - len(typed)
+                    if rest > 0:
+                        context_add(ctx, "injected context", "", est_tokens("x" * rest))
+                elif kind == "assistant":
+                    context_add(
+                        ctx, "assistant text", "", est_tokens(_message_text(rec.get("content")))
+                    )
+                    calls = rec.get("tool_calls")
+                    for call in calls if isinstance(calls, list) else []:
+                        if not isinstance(call, dict):
+                            continue
+                        name = (
+                            call.get("name") if isinstance(call.get("name"), str) else "(unknown)"
+                        )
+                        if isinstance(call.get("id"), str):
+                            names[call["id"]] = name
+                        args = call.get("arguments")
+                        args = args if isinstance(args, str) else json.dumps(args)
+                        context_add(ctx, "tool call params", name, est_tokens(args))
+                elif kind == "tool_result":
+                    call_id = rec.get("tool_call_id")
+                    name = (
+                        names.get(call_id, "(unknown)") if isinstance(call_id, str) else "(unknown)"
+                    )
+                    context_add(
+                        ctx, "tool results", name, est_tokens(_message_text(rec.get("content")))
+                    )
+                elif kind == "reasoning":
+                    summary = rec.get("summary")
+                    text = "".join(
+                        part.get("text") or ""
+                        for part in (summary if isinstance(summary, list) else [])
+                        if isinstance(part, dict) and isinstance(part.get("text"), str)
+                    )
+                    context_add(ctx, "reasoning", "", est_tokens(text))
+        tools = _read_json(os.path.join(s["dir"], "tool_definitions.json"))
+        if isinstance(tools, list):
+            for tool in tools:
+                fn = tool.get("function") if isinstance(tool, dict) else None
+                name = (
+                    fn.get("name")
+                    if isinstance(fn, dict) and isinstance(fn.get("name"), str)
+                    else "(unknown)"
+                )
+                context_add(ctx, "tool definitions", name, est_tokens(json.dumps(tool)))
+        return context_rows(ctx)
+
+    # ---- one execution (the nested Subagents drill) ----------------------------
+
+    def _node_session(self, root_id: str, node_id: str) -> dict | None:
+        """The exact execution under exactly this root, or None: ownership is the
+        parent chain from the node to the root, never a name or a sibling."""
+        if self.demo or not isinstance(root_id, str) or not isinstance(node_id, str):
+            return None
+        sessions = self._subtree_sessions(root_id)
+        if root_id not in sessions or node_id not in sessions:
+            return None
+        current, seen = node_id, set()
+        while current != root_id:
+            if current in seen or current not in sessions:
+                return None
+            seen.add(current)
+            current = sessions[current]["parent_id"]
+        return sessions[node_id]
+
+    def node_prompt(self, workflow_id: str, node_id: str) -> str | None:
+        """The task a subagent was spawned with, verbatim from its own log."""
+        if node_id == workflow_id:
+            return None
+        s = self._node_session(workflow_id, node_id)
+        if s is None or not s["prompts"]:
+            return None
+        return min(s["prompts"], key=lambda p: p["ts"])["title"]
+
+    def node_timeline(self, root_id: str, node_id: str) -> list[dict] | None:
+        """Own execution turns at depth 0, not the descendant-inclusive timeline."""
+        s = self._node_session(root_id, node_id)
+        if s is None:
+            return None
+        return self._timeline(node_id, s["prompts"], s["turns"])
+
+    def node_turn_content(self, root_id: str, node_id: str, content_key: str | None = None) -> dict:
+        s = self._node_session(root_id, node_id)
+        if s is None:
+            return {}
+        keys = {t["content_key"] for t in s["turns"] if t.get("content_key")}
+        if content_key is not None and content_key not in keys:
+            return {}
+        try:
+            with open(os.path.join(s["dir"], UPDATES), encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+        except OSError:
+            return {}
+        trace = TraceContent(content_key)
+        self._trace_session(s, text, trace)
+        out = {key: events for key, events in trace.items() if key in keys}
+        for events in out.values():
+            for event in events:
+                event.pop("_call", None)
         return out
 
     def supports_turns(self, workflow_id: str) -> bool:
@@ -1340,10 +1600,24 @@ class GrokStore:
             dirs, _tree = self._conversation_tree(root_id)
         except ConversationError:
             return None
+        all_dirs = {os.path.basename(d): d for d in self._session_dirs()}
         paths = []
         for d in dirs.values():
             paths += [os.path.join(d, UPDATES), os.path.join(d, SUMMARY)]
             paths += glob.glob(os.path.join(glob.escape(d), "subagents", "*", "meta.json"))
+            # A fork's read drops its replay only while its parent exists, so each fork
+            # ancestor's summary is a dependency: deleting it changes the text returned
+            # (and a missing file makes the manifest unknown, which forces a re-read).
+            summary = _read_json(os.path.join(d, SUMMARY))
+            parent, seen = (
+                (summary.get("parent_session_id") if isinstance(summary, dict) else None),
+                set(),
+            )
+            while isinstance(parent, str) and parent in all_dirs and parent not in seen:
+                seen.add(parent)
+                paths.append(os.path.join(all_dirs[parent], SUMMARY))
+                up = _read_json(os.path.join(all_dirs[parent], SUMMARY))
+                parent = up.get("parent_session_id") if isinstance(up, dict) else None
         return source_manifest([p for p in paths if os.path.exists(p)])
 
     def conversation_source(self, root_id: str, execution_id: str | None = None) -> dict:

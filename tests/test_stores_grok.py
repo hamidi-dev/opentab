@@ -952,3 +952,221 @@ def test_a_fork_conversation_omits_its_copy_of_the_parent_history():
         )
         records = _store(home).conversation_source(FORK_SID)["records"]
         assert [r["parts"][0]["text"] for r in records] == ["Reply with just OK."]
+
+
+def _cached(home):
+    args = type("A", (), {"demo": False, "no_cache": False})()
+    return ot.CachedStore(_store(home), "grok|" + home, args)
+
+
+def _append(path, *records):
+    with open(path, "a", encoding="utf-8") as fh:
+        for rec in records:
+            fh.write(json.dumps(rec) + "\n")
+    st = os.stat(path)
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 10_000_000))
+
+
+def test_a_warm_start_rereads_only_the_tree_that_changed():
+    with tempfile.TemporaryDirectory() as tmp:
+        home, cwd, root = _tree(tmp)
+        other = "01a218ee-0000-7000-8000-000000000000"
+        _session(home, other, cwd, [_done(other, "o1", _usage(500, 0, 5, 0), T0)])
+        cold = _cached(home)
+        cold.workflows()
+        cold.model_breakdown()  # writes the cache, as App's deferred scan does
+
+        hit = _cached(home)
+        hit.workflows()
+        assert hit.served_from_cache
+        _append(
+            os.path.join(root, "updates.jsonl"),
+            _done(ROOT_SID, "p3", _usage(1000, 0, 10, 0), T0 + 99000),
+        )
+        warm = _cached(home)
+        rows = {w.id: w.total_tokens for w in warm.workflows()}
+        assert warm.served_incrementally is True
+        full = {w.id: w.total_tokens for w in _store(home).workflows()}
+        assert rows == full and rows[ROOT_SID] == 83682 + 34430 + 15023 + 1010
+        assert sorted(r["tokens_total"] for r in warm.model_breakdown()) == sorted(
+            r["tokens_total"] for r in _store(home).model_breakdown()
+        )
+
+
+def test_a_change_to_a_fork_parent_reprices_the_fork_too():
+    # The fork's rows depend on what its parent owns; a splice of the parent alone
+    # would leave the fork counting a turn the parent now claims.
+    with tempfile.TemporaryDirectory() as tmp:
+        home, cwd, root = _tree(tmp)
+        _session(
+            home,
+            FORK_SID,
+            cwd,
+            [_done(FORK_SID, "late", _usage(1000, 0, 10, 0), T0 + 200000)],
+            parent=ROOT_SID,
+            forked_at="2026-11-26T17:16:20Z",
+        )
+        cold = _cached(home)
+        cold.workflows()
+        cold.model_breakdown()
+        _append(
+            os.path.join(root, "updates.jsonl"),
+            _done(ROOT_SID, "late", _usage(1000, 0, 10, 0), T0 + 199000),
+        )
+        warm = {w.id: w.total_tokens for w in _cached(home).workflows()}
+        assert warm == {w.id: w.total_tokens for w in _store(home).workflows()}
+        assert FORK_SID not in warm  # its only turn is now the parent's
+
+
+def test_the_subagent_drill_reads_only_that_execution_under_its_own_root():
+    with tempfile.TemporaryDirectory() as tmp:
+        home, cwd, root = _tree(tmp)
+        kid_dir = os.path.join(os.path.dirname(root), KID_SID)
+        _append(
+            os.path.join(kid_dir, "updates.jsonl"),
+            _chunk(KID_SID, "agent_message_chunk", "PONG", T0 + 4500, T0 + 3000, "k1"),
+        )
+        store = _store(home)
+        store.workflows()
+        assert store.node_prompt(ROOT_SID, KID_SID) == "Reply with just the word PONG."
+        assert store.node_prompt(ROOT_SID, ROOT_SID) is None
+        rows = store.node_timeline(ROOT_SID, KID_SID)
+        assert [(r["depth"], r["tokens_total"]) for r in rows] == [(0, 15023)]
+        key = rows[0]["content_key"]
+        assert store.node_turn_content(ROOT_SID, KID_SID) == {
+            key: [{"kind": "text", "text": "PONG", "dropped": 0}]
+        }
+        assert store.node_turn_content(ROOT_SID, KID_SID, key)[key][0]["text"] == "PONG"
+        # Another execution's key, a swapped pair, or an unknown id: nothing.
+        assert store.node_turn_content(ROOT_SID, KID_SID, f"{ROOT_SID}:p1") == {}
+        assert store.node_timeline(KID_SID, ROOT_SID) is None
+        assert store.node_timeline(ROOT_SID, "nope") is None
+        assert (
+            ot.GrokStore(home, argparse.Namespace(demo=True)).node_timeline(ROOT_SID, KID_SID)
+            is None
+        )
+
+
+def test_context_composition_counts_what_grok_sends_including_system_and_tools():
+    with tempfile.TemporaryDirectory() as tmp:
+        home, cwd, root = _tree(tmp)
+        history = [
+            {"type": "system", "content": "s" * 400},
+            {
+                "type": "user",
+                "content": [
+                    {"type": "text", "text": "<env>" + "e" * 395 + "</env> Spawn one subagent"}
+                ],
+            },
+            {
+                "type": "assistant",
+                "content": "a" * 40,
+                "tool_calls": [{"id": "t1", "name": "grep", "arguments": '{"pattern": "x"}'}],
+            },
+            {"type": "tool_result", "tool_call_id": "t1", "content": "r" * 800},
+            {
+                "type": "reasoning",
+                "summary": [{"type": "summary_text", "text": "think" * 8}],
+                "encrypted_content": "zzz",
+            },
+        ]
+        with open(os.path.join(root, "chat_history.jsonl"), "w", encoding="utf-8") as fh:
+            for rec in history:
+                fh.write(json.dumps(rec) + "\n")
+        with open(os.path.join(root, "tool_definitions.json"), "w", encoding="utf-8") as fh:
+            json.dump([{"type": "function", "function": {"name": "grep", "parameters": {}}}], fh)
+        store = _store(home)
+        store.workflows()
+        assert store.supports_context(ROOT_SID)
+        got = {
+            (r["category"], r["kind"]): r["est_tokens"] for r in store.context_breakdown(ROOT_SID)
+        }
+        assert got[("system prompt", "")] == 100
+        assert got[("user prompts", "")] == ot.util.est_tokens("Spawn one subagent")
+        assert ("injected context", "") in got
+        assert got[("tool results", "grep")] == 200  # named through the call id
+        assert ("tool call params", "grep") in got and ("tool definitions", "grep") in got
+        assert got[("reasoning", "")] == 10  # the readable summary, not the encrypted blob
+
+
+def test_a_cached_root_that_becomes_a_subagent_is_not_counted_twice():
+    with tempfile.TemporaryDirectory() as tmp:
+        home, cwd = os.path.join(tmp, ".grok"), os.path.join(tmp, "repo")
+        os.makedirs(cwd)
+        parent = _session(home, ROOT_SID, cwd, [_done(ROOT_SID, "p1", _usage(1000, 0, 10, 0), T0)])
+        _session(home, KID_SID, cwd, [_done(KID_SID, "k1", _usage(2000, 0, 20, 0), T0 + 1000)])
+        cold = _cached(home)
+        cold.workflows()
+        cold.model_breakdown()
+        _link(parent, ROOT_SID, KID_SID)  # the child's own files do not change
+        _append(
+            os.path.join(parent, "updates.jsonl"),
+            _done(ROOT_SID, "p2", _usage(500, 0, 5, 0), T0 + 5000),
+        )
+        warm = {w.id: w.total_tokens for w in _cached(home).workflows()}
+        assert warm == {w.id: w.total_tokens for w in _store(home).workflows()}
+        assert warm == {ROOT_SID: 1010 + 505 + 2020}
+
+
+def test_a_fork_conversation_manifest_changes_when_its_parent_disappears():
+    with tempfile.TemporaryDirectory() as tmp:
+        home, cwd, root = _tree(tmp)
+        _session(
+            home,
+            FORK_SID,
+            cwd,
+            [_done(FORK_SID, "f2", _usage(100, 0, 1, 0), T0 + 95000)],
+            parent=ROOT_SID,
+            forked_at="2026-11-26T17:16:20Z",
+        )
+        before = _store(home).conversation_manifest(FORK_SID)
+        shutil.rmtree(root)
+        assert _store(home).conversation_manifest(FORK_SID) != before
+
+
+def test_context_and_effort_tolerate_malformed_or_missing_fields():
+    with tempfile.TemporaryDirectory() as tmp:
+        home, _cwd, root = _tree(tmp)
+        with open(os.path.join(root, "chat_history.jsonl"), "w", encoding="utf-8") as fh:
+            for rec in (
+                {"type": "tool_result", "tool_call_id": [], "content": "result"},
+                {"type": "assistant", "content": "a", "reasoning_effort": "high"},
+                {"type": "assistant", "content": "b"},  # no effort: not agreement
+            ):
+                fh.write(json.dumps(rec) + "\n")
+        store = _store(home)
+        store.workflows()
+        assert any(r["category"] == "tool results" for r in store.context_breakdown(ROOT_SID))
+        assert {r["effort"] for r in store.message_timeline(ROOT_SID) if not r["depth"]} == {""}
+
+
+def test_ordinary_changes_still_splice_instead_of_reparsing_everything():
+    # The absorbed-root guard must not refuse the everyday cases, or warm starts would
+    # silently stop being incremental.
+    with tempfile.TemporaryDirectory() as tmp:
+        home, cwd, root = _tree(tmp)
+        other = "01a218ee-0000-7000-8000-000000000000"
+        _session(home, other, cwd, [_done(other, "o1", _usage(500, 0, 5, 0), T0)])
+
+        def warm_after(change):
+            cold = _cached(home)
+            cold.workflows()
+            cold.model_breakdown()
+            change()
+            warm = _cached(home)
+            rows = {w.id: w.total_tokens for w in warm.workflows()}
+            assert rows == {w.id: w.total_tokens for w in _store(home).workflows()}
+            return warm.served_incrementally
+
+        kid_log = os.path.join(os.path.dirname(root), KID_SID, "updates.jsonl")
+        assert warm_after(
+            lambda: _append(kid_log, _done(KID_SID, "k2", _usage(10, 0, 1, 0), T0 + 9000))
+        )
+        other_log = os.path.join(os.path.dirname(root), other, "updates.jsonl")
+        assert warm_after(
+            lambda: _append(other_log, _done(other, "o2", _usage(10, 0, 1, 0), T0 + 9000))
+        )
+        newcomer = "01a218ef-0000-7000-8000-000000000000"
+        assert warm_after(
+            lambda: _session(home, newcomer, cwd, [_done(newcomer, "n1", _usage(10, 0, 1, 0), T0)])
+        )
