@@ -652,6 +652,12 @@ stays zero. No cache write is ever reported; xAI does not bill one.
   source was deleted keeps the copies as the only record.
 - Tool names come from `tool_call` titles, keyed to their turn by `_meta.promptId`;
   repeated call ids count once.
+- Traces read the same log lazily. Every chunk and tool call carries its request's
+  `streamStartMs`; a stream belongs to the first split request that ended after it
+  started, else to the turn's aggregate row. A tool call's arguments arrive on the
+  following `tool_call_update` (the opening `rawInput` is empty) and its result on the
+  completed one. Only booleans (`has_text`, `has_reasoning`) enter the parse. A fork's
+  replayed records are traced only for turns the fork owns.
 
 ## CSV and JSONL request logs
 

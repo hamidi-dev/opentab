@@ -671,3 +671,84 @@ def test_identical_requests_in_one_log_both_count_but_a_rotated_copy_does_not():
         _session(home, ROOT_SID, cwd, [_done(ROOT_SID, "p1", usage, T0 + 5000)])
         _log(home, ROOT_SID, [(T0 + 3000, 1000, 0, 10), (T0 + 3000, 1000, 0, 10)])
         assert len(_store(home).message_timeline(ROOT_SID)) == 2
+
+
+def _chunk(sid, kind, text, ms, stream, prompt_id):
+    update = {"sessionUpdate": kind, "content": {"type": "text", "text": text}}
+    return _rec(sid, update, ms, promptId=prompt_id, streamStartMs=stream)
+
+
+def test_traces_follow_each_request_stream_with_arguments_and_results():
+    with tempfile.TemporaryDirectory() as tmp:
+        home, cwd = os.path.join(tmp, ".grok"), os.path.join(tmp, "repo")
+        os.makedirs(cwd)
+        s1, s2 = T0 + 500, T0 + 3000  # the two requests' stream starts
+        opening = _tool(ROOT_SID, "grep", "c1", "p1", T0 + 2100)
+        opening["params"]["_meta"]["streamStartMs"] = s1
+        update = {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "c1",
+            "rawInput": {"pattern": "bind", "path": "."},
+        }
+        result = {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "c1",
+            "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": "12 matches"}}],
+        }
+        usage = _usage(30000 + 32000, 29000, 150, 0, calls=2)
+        _session(
+            home,
+            ROOT_SID,
+            cwd,
+            [
+                _prompt(ROOT_SID, "look", T0, 0),
+                _chunk(ROOT_SID, "agent_thought_chunk", "Need the ", T0 + 600, s1, "p1"),
+                _chunk(ROOT_SID, "agent_thought_chunk", "binds.", T0 + 700, s1, "p1"),
+                _chunk(ROOT_SID, "agent_message_chunk", "Searching.", T0 + 800, s1, "p1"),
+                opening,
+                _rec(ROOT_SID, update, T0 + 2101, promptId="p1", streamStartMs=s1),
+                _rec(ROOT_SID, result, T0 + 2500, promptId="p1", streamStartMs=s1),
+                _chunk(ROOT_SID, "agent_message_chunk", "Found 12.", T0 + 3500, s2, "p1"),
+                _done(ROOT_SID, "p1", usage, T0 + 5000),
+            ],
+        )
+        _log(home, ROOT_SID, [(T0 + 2000, 30000, 0, 100), (T0 + 4900, 32000, 29000, 50)])
+        store = _store(home)
+        rows = store.message_timeline(ROOT_SID)
+        assert [(r["has_text"], r["has_reasoning"]) for r in rows] == [(True, True), (True, False)]
+        trace = store.turn_content(ROOT_SID)
+        first, second = (trace[r["content_key"]] for r in rows)
+        assert [e["kind"] for e in first] == ["reasoning", "text", "tool"]
+        assert first[0]["text"] == "Need the binds."
+        tool = first[2]
+        assert (tool["name"], tool["args"], tool["params"]) == ("grep", "bind", [("path", ".")])
+        assert tool["output"] == "12 matches" and tool["status"] == "completed"
+        assert [e["text"] for e in second] == ["Found 12."]
+        one = store.turn_content(ROOT_SID, rows[1]["content_key"])
+        assert list(one) == [rows[1]["content_key"]]
+        assert store.supports_turn_content(ROOT_SID)
+
+
+def test_a_fork_shows_traces_only_for_turns_it_owns():
+    with tempfile.TemporaryDirectory() as tmp:
+        home, cwd, _root = _tree(tmp)
+        inherited = _chunk(
+            FORK_SID, "agent_message_chunk", "old answer", T0 + 19000, T0 + 18000, "p1"
+        )
+        mine = _chunk(FORK_SID, "agent_message_chunk", "OK.", T0 + 94000, T0 + 93000, "f2")
+        _session(
+            home,
+            FORK_SID,
+            cwd,
+            [
+                inherited,
+                _done(FORK_SID, "p1", _usage(83467, 45312, 215, 1002560000, calls=3), T0 + 20000),
+                mine,
+                _done(FORK_SID, "f2", _usage(34616, 10112, 15, 541540000), T0 + 95000),
+            ],
+            parent=ROOT_SID,
+            forked_at="2026-11-26T17:16:20Z",
+        )
+        trace = _store(home).turn_content(FORK_SID)
+        assert [e["text"] for events in trace.values() for e in events] == ["OK."]

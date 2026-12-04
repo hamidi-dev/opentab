@@ -19,7 +19,10 @@ from opentab.presentation.formatting import (
     worked_seconds,
 )
 from opentab.util import (
+    TRACE_OUTPUT_CAP,
+    TRACE_TEXT_CAP,
     LazyStatusRoot,
+    TraceContent,
     git_root,
     read_files_parallel,
     safe_int,
@@ -84,6 +87,26 @@ def _tokens(usage: dict) -> tuple[int, int, int, int]:
     read = min(safe_int(usage.get("cachedReadTokens")), prompt)
     write = min(safe_int(usage.get("cacheCreationTokens")), prompt - read)
     return prompt - read - write, safe_int(usage.get("outputTokens")), read, write
+
+
+def _stream_of(meta: dict, ms) -> tuple[object, float | None]:
+    """(prompt id, epoch seconds of the request stream) an ACP record belongs to.
+
+    Every chunk and tool call of one model request carries that request's
+    ``streamStartMs``; it is what ties a trace event to its Turns row.
+    """
+    pid = meta.get("promptId")
+    start = meta.get("streamStartMs")
+    if isinstance(start, bool) or not isinstance(start, (int, float)):
+        start = ms if isinstance(ms, (int, float)) and not isinstance(ms, bool) else None
+    epoch = start / 1000.0 if start is not None and math.isfinite(start) else None
+    return (pid if isinstance(pid, str) else None), epoch
+
+
+def _chunk_text(update: dict) -> str:
+    content = update.get("content")
+    text = content.get("text") if isinstance(content, dict) else None
+    return text if isinstance(text, str) else ""
 
 
 def _model_buckets(usage: dict, fallback_model: str) -> list[tuple[str, dict]]:
@@ -417,6 +440,7 @@ class GrokStore:
         kept = self._keep_spending(sessions)
         for s in kept.values():
             self._finalize(s)
+            self._mark_content(s)
             self._describe(s)
         self._link(kept)
         return kept
@@ -443,6 +467,8 @@ class GrokStore:
             "tool_ts": [],
             "tool_events": [],  # (epoch, prompt id, name): which call asked for it
             "calls": [],  # per-request rows from the shared log, see _read_calls
+            "streams": {},  # (prompt id, stream epoch) -> {"text", "reasoning", "tool"}
+            "call_ends": {},  # prompt id -> [request end epochs] when the turn was split
             "turns": [],
             "models": {},
         }
@@ -485,7 +511,14 @@ class GrokStore:
                 else:
                     prompt_at[index] = len(s["prompts"])
                     s["prompts"].append({"ts": _ms_to_iso(ms), "id": "", "title": piece})
+            elif kind in ("agent_message_chunk", "agent_thought_chunk"):
+                # Only whether a request said or thought anything; the text itself is
+                # read again, lazily, by turn_content.
+                if _chunk_text(update).strip():
+                    flag = "text" if kind == "agent_message_chunk" else "reasoning"
+                    s["streams"].setdefault(_stream_of(meta, ms), set()).add(flag)
             elif kind == "tool_call":
+                s["streams"].setdefault(_stream_of(meta, ms), set()).add("tool")
                 call_id = update.get("toolCallId")
                 name = update.get("title")
                 if not isinstance(call_id, str):
@@ -674,8 +707,9 @@ class GrokStore:
                 continue
             idx = max((i for i, c in enumerate(mine) if c[0] <= at), default=0)
             tools[idx].append(name)
+        s["call_ends"][pid] = [c[0] for c in mine]
         rows = []
-        for (at, prompt, cached, completion), names in zip(mine, tools):
+        for n, ((at, prompt, cached, completion), names) in enumerate(zip(mine, tools)):
             read = min(cached, prompt)
             rows.append(
                 (
@@ -689,6 +723,7 @@ class GrokStore:
                         "context_tokens": prompt,  # one request: its real prompt size
                         "tools": names,
                         "calls": 1,
+                        "content_key": f"{s['sid']}:{pid}:{n}",
                     },
                 )
             )
@@ -727,6 +762,32 @@ class GrokStore:
                     acc[k] += row[k]
                     acc["unpriced_" + k] += row[k]
 
+    @staticmethod
+    def _content_key(s: dict, stream: tuple[object, float | None]) -> str:
+        """The Turns row a request stream belongs to: the first split request that ended
+        after the stream started, else the turn's one aggregate row."""
+        pid, start = stream
+        if not isinstance(pid, str):
+            return ""
+        ends = s["call_ends"].get(pid)
+        if not ends:
+            return f"{s['sid']}:{pid}"
+        n = next(
+            (i for i, end in enumerate(ends) if start is not None and end >= start), len(ends) - 1
+        )
+        return f"{s['sid']}:{pid}:{n}"
+
+    def _mark_content(self, s: dict) -> None:
+        flags: dict[str, set] = {}
+        for stream, kinds in s["streams"].items():
+            flags.setdefault(self._content_key(s, stream), set()).update(kinds)
+        for row in s["turns"]:
+            got = flags.get(row.get("content_key") or "", set())
+            row["has_text"] = "text" in got
+            row["has_reasoning"] = "reasoning" in got
+            if not got:
+                row["content_key"] = ""  # nothing to open
+
     def _aggregate_rows(self, s: dict, pid, ts: str, usage: dict) -> list[tuple[str, dict]]:
         buckets = _model_buckets(usage, s["default_model"])
         # Tools ride on the turn's largest bucket so a multi-model turn does not split
@@ -749,6 +810,8 @@ class GrokStore:
                         "context_tokens": None,
                         "tools": list(s["tools"].get(pid, [])) if i == lead and pid else [],
                         "calls": safe_int(bucket.get("modelCalls")) or 1,
+                        # One trace for the whole turn, on its lead row only.
+                        "content_key": f"{s['sid']}:{pid}" if i == lead and pid else "",
                     },
                 )
             )
@@ -995,6 +1058,140 @@ class GrokStore:
 
     def supports_turns(self, workflow_id: str) -> bool:
         return True
+
+    def _subtree_sessions(self, workflow_id: str) -> dict[str, dict]:
+        if self._sessions is not None and workflow_id in self._sessions:
+            sessions = self._sessions
+            return {
+                sid: sessions[sid]
+                for sid in [workflow_id] + [k for k, _d in self._descendants(sessions, workflow_id)]
+            }
+        dirs, parents, metas = self._index()
+        if workflow_id not in dirs:
+            return {}
+        wanted = self._subtree(workflow_id, dirs, parents)
+        return self._parse_dirs({sid: dirs[sid] for sid in wanted}, dirs, parents, metas)
+
+    def turn_content(
+        self, workflow_id: str, content_key: str | None = None
+    ) -> dict[str, list[dict]]:
+        """Narration, readable thinking and tool calls with their results, per Turns row.
+
+        Read lazily from each session's log; nothing here enters the accounting parse.
+        Thinking is Grok's readable summary (the raw reasoning is encrypted).
+        """
+        trace = TraceContent(content_key)
+        for s in self._subtree_sessions(workflow_id).values():
+            try:
+                with open(
+                    os.path.join(s["dir"], UPDATES), encoding="utf-8", errors="replace"
+                ) as fh:
+                    text = fh.read()
+            except OSError:
+                continue
+            self._trace_session(s, text, trace)
+        for events in trace.values():
+            for event in events:
+                event.pop("_call", None)
+        return dict(trace)
+
+    def _trace_session(self, s: dict, text: str, trace: TraceContent) -> None:
+        calls: dict[str, dict] = {}
+        open_text: dict[str, dict] = {}  # content key -> the event chunks append to
+        owned = {row.get("content_key") for row in s["turns"] if row.get("content_key")}
+        for line in text.split("\n"):
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            params = rec.get("params") if isinstance(rec, dict) else None
+            update = params.get("update") if isinstance(params, dict) else None
+            if not isinstance(update, dict):
+                continue
+            meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
+            kind = update.get("sessionUpdate")
+            ms = meta.get("agentTimestampMs") or _us_to_ms(rec.get("timestamp_us"))
+            if kind == "tool_call_update":
+                event = (
+                    calls.get(update.get("toolCallId"))
+                    if isinstance(update.get("toolCallId"), str)
+                    else None
+                )
+                if event is None:
+                    continue
+                raw_input = update.get("rawInput")
+                if raw_input and not event["args"] and not event["params"]:
+                    # The opening record's rawInput is empty; the arguments follow here.
+                    event["args"], event["params"] = trace.arguments(raw_input)
+                status = str(update.get("status") or "").lower()
+                if status:
+                    event["status"] = {"completed": "completed", "failed": "error"}.get(
+                        status, status
+                    )
+                parts = update.get("content")
+                pieces = [
+                    p["content"].get("text")
+                    for p in (parts if isinstance(parts, list) else [])
+                    if isinstance(p, dict) and isinstance(p.get("content"), dict)
+                ]
+                body = "\n".join(t for t in pieces if isinstance(t, str))
+                if body:
+                    event["output"], event["output_dropped"] = trace.clip(body, TRACE_OUTPUT_CAP)
+                continue
+            if kind not in ("agent_message_chunk", "agent_thought_chunk", "tool_call"):
+                continue
+            key = self._content_key(s, _stream_of(meta, ms))
+            # A fork replays its parent's log: only rows this session owns get a trace.
+            if key not in owned or not trace.accepts(key):
+                continue
+            events = trace.setdefault(key, [])
+            if kind == "tool_call":
+                open_text.pop(key, None)
+                call_id = update.get("toolCallId")
+                if (
+                    not isinstance(call_id, str)
+                    or call_id in calls
+                    or len(events) >= trace.event_limit
+                ):
+                    continue
+                head, params_ = trace.arguments(update.get("rawInput"))
+                event = {
+                    "kind": "tool",
+                    "name": update.get("title")
+                    if isinstance(update.get("title"), str)
+                    else "(unknown)",
+                    "args": head,
+                    "params": params_,
+                    "output": "",
+                    "output_dropped": 0,
+                    "status": "",
+                }
+                events.append(event)
+                calls[call_id] = event
+                continue
+            piece = _chunk_text(update)
+            if not piece:
+                continue
+            flavour = "text" if kind == "agent_message_chunk" else "reasoning"
+            current = open_text.get(key)
+            if current is None or current["kind"] != flavour:
+                if len(events) >= trace.event_limit:
+                    continue
+                current = {"kind": flavour, "_raw": ""}
+                events.append(current)
+                open_text[key] = current
+            current["_raw"] += piece
+        for events in trace.values():
+            for event in events:
+                if "_raw" in event:
+                    event["text"], event["dropped"] = trace.clip(event.pop("_raw"), TRACE_TEXT_CAP)
+        for key in [k for k, v in trace.items() if not v]:
+            del trace[key]
+
+    def supports_turn_content(self, workflow_id: str) -> bool:
+        return any(row.get("content_key") for row in self._subtree_turns(workflow_id))
 
     def supports_context_curve(self, workflow_id: str) -> bool:
         # Only when every root turn was split into its requests by the shared log: an
