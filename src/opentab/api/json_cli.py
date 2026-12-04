@@ -49,7 +49,7 @@ _ACCOUNTING_DATES = (
 )
 _SESSION_HELP = "session_key from `opentab sessions list`, or a unique native root ID"
 _DOCS = "JSON contract and session keys: docs/programmatic.md\nSource setup: docs/sources.md"
-_CONVERSATION_HELP = "OpenCode, Claude Code, Codex, Hermes, Copilot, Pi, or Omp"
+_CONVERSATION_HELP = "OpenCode, Claude Code, Codex, Hermes, Copilot, Pi, Omp, or Grok"
 
 
 def _parent(subs, name, text, *, example):
@@ -443,7 +443,7 @@ def add_parsers(subs, add_globals) -> None:
             "refresh can be partial and never guarantees complete history.",
             "search": " Requires an existing index; never refreshes it automatically. Saved ignores "
             "apply, selected evidence is verified against local sources, and stale or missing "
-            "coverage is reported. Only retained OpenCode, Claude Code, Codex, Hermes, Copilot, Pi, and Omp "
+            "coverage is reported. Only retained OpenCode, Claude Code, Codex, Hermes, Copilot, Pi, Omp, and Grok "
             "text is supported.",
             "status": " Read-only: does not create an index, discover sources, or read conversations.",
             "clear": " Clears indexed text only, leaving source records and authored notes intact. "

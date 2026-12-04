@@ -144,7 +144,7 @@ harness and session ID; that encoding is routing, not encryption.
 |---------|---------------|
 | Titles, paths, usage, spend, notes | Always |
 | Full prompts, content keys, reasoning, commands, tool results | Start with `--allow-raw-content` and request the fields; MCP trace reads also need `confirm_raw: true` ([Raw content](programmatic.md#raw-content)) |
-| Conversation text (OpenCode, Claude Code, Codex, Hermes, Copilot, pi, omp) | `--allow-raw-content`, plus `confirm_raw: true` for MCP. Root session by default; a child needs its exact ID ([Conversation reads](programmatic.md#reading-conversation-records)) |
+| Conversation text (OpenCode, Claude Code, Codex, Hermes, Copilot, pi, omp, Grok) | `--allow-raw-content`, plus `confirm_raw: true` for MCP. Root session by default; a child needs its exact ID ([Conversation reads](programmatic.md#reading-conversation-records)) |
 
 - Conversation reads return retained text as recorded, including discarded branches
   and repeated prompts. They don't work on remote summaries or in demo mode.

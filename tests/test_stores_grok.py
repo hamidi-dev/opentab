@@ -882,3 +882,73 @@ def test_turns_carry_the_session_effort_and_its_real_context_window():
         fresh = _store(home)
         fresh.workflows()
         assert {r["effort"] for r in fresh.message_timeline(ROOT_SID) if not r["depth"]} == {""}
+
+
+def test_conversation_reads_prompts_and_answers_per_request_and_verifies_ownership():
+    from opentab.conversations.reader import ConversationError
+
+    with tempfile.TemporaryDirectory() as tmp:
+        home, cwd, root = _tree(tmp)
+        with open(os.path.join(root, "updates.jsonl"), "a", encoding="utf-8") as fh:
+            for rec in (
+                _chunk(ROOT_SID, "agent_message_chunk", "Spawn", T0 + 15000, T0 + 14000, "p1"),
+                _chunk(ROOT_SID, "agent_message_chunk", "ed it.", T0 + 15100, T0 + 14000, "p1"),
+                _chunk(
+                    ROOT_SID, "agent_thought_chunk", "secret plan", T0 + 15200, T0 + 14000, "p1"
+                ),
+            ):
+                fh.write(json.dumps(rec) + "\n")
+        store = _store(home)
+        source = store.conversation_source(ROOT_SID)
+        texts = [(r["role"], r["parts"][0]["text"]) for r in source["records"]]
+        assert texts == [
+            ("user", "Spawn one subagent"),
+            ("user", "Reply with just OK2."),
+            ("assistant", "Spawned it."),
+        ]
+        assert [e["id"] for e in source["executions"]] == [ROOT_SID, KID_SID]
+        kid = store.conversation_source(ROOT_SID, KID_SID)
+        assert [r["role"] for r in kid["records"]] == ["user"]
+        assert store.conversation_manifest(ROOT_SID)
+        for bad_root, execution in ((KID_SID, None), ("nope", None), (ROOT_SID, "nope")):
+            try:
+                store.conversation_source(bad_root, execution)
+            except ConversationError:
+                continue
+            raise AssertionError((bad_root, execution))
+        # A record claiming another session inside this log fails closed.
+        foreign = _prompt("someone-else", "x", T0 + 99000, 9)
+        with open(os.path.join(root, "updates.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(foreign) + "\n")
+        try:
+            store.conversation_source(ROOT_SID)
+        except ConversationError as exc:
+            assert exc.code == "ambiguous_execution"
+        else:
+            raise AssertionError("foreign record accepted")
+        demo = ot.GrokStore(home, argparse.Namespace(demo=True))
+        assert not demo.supports_conversation(ROOT_SID)
+        try:
+            demo.conversation_source(ROOT_SID)
+        except ConversationError:
+            pass
+        else:
+            raise AssertionError("demo read conversation content")
+
+
+def test_a_fork_conversation_omits_its_copy_of_the_parent_history():
+    with tempfile.TemporaryDirectory() as tmp:
+        home, cwd, _root = _tree(tmp)
+        _session(
+            home,
+            FORK_SID,
+            cwd,
+            [
+                _prompt(FORK_SID, "Spawn one subagent", T0, 0),
+                _prompt(FORK_SID, "Reply with just OK.", T0 + 90000, 1),
+            ],
+            parent=ROOT_SID,
+            forked_at="2026-11-26T17:16:20Z",
+        )
+        records = _store(home).conversation_source(FORK_SID)["records"]
+        assert [r["parts"][0]["text"] for r in records] == ["Reply with just OK."]
