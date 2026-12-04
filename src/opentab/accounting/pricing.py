@@ -771,8 +771,36 @@ def refresh_model_prices(
     return count, path
 
 
+# Grok Build logs the wire id of the model it routes to: "grok-4.7-build" bills exactly
+# like the "grok-4.7" card (reproduced from Grok's own per-turn price), and its picker
+# calls "grok-4.7-build-fast" "2x the price". Never fold onto "grok-build-*": that is a
+# different, cheaper model.
+_GROK_BUILD_SUFFIX = re.compile(r"-build(-fast)?$")
+GROK_FAST_MULTIPLIER = 2.0
+
+
+def _grok_build_alias(name: str) -> tuple[str, float]:
+    """(name to price, rate multiplier) for a Grok Build wire id; (name, 1.0) otherwise."""
+    if model_family(name) != "xai" or has_catalog_row(name):
+        return name, 1.0
+    match = _GROK_BUILD_SUFFIX.search(str(name))
+    if not match:
+        return name, 1.0
+    base = str(name)[: match.start()]
+    if not match.group(1):
+        return (base, 1.0) if has_catalog_row(base) else (name, 1.0)
+    if has_catalog_row(base + "-fast"):
+        return base + "-fast", 1.0
+    return (base, GROK_FAST_MULTIPLIER) if has_catalog_row(base) else (name, 1.0)
+
+
+def _scaled(row: tuple, factor: float) -> tuple:
+    return row if factor == 1.0 else tuple(v * factor for v in row)
+
+
 def _mode_price_name(name: str) -> str:
     """Retain mode identity in usage even while its rate card is unavailable."""
+    name = _grok_build_alias(name)[0]
     if (
         not str(name).endswith("-fast")
         or model_family(name) != "anthropic"
@@ -789,12 +817,14 @@ def _mode_price_name(name: str) -> str:
 def model_price(
     name: str, context_tokens: float | None = None
 ) -> tuple[float, float, float, float]:
+    factor = _grok_build_alias(name)[1]
+    tiers = model_tiers(name)
     name = _mode_price_name(name)
     if context_tokens is not None:
-        for size, price in reversed(model_tiers(name)):
+        for size, price in reversed(tiers):
             if context_tokens > size:
                 return price
-    return _base_model_price(name)
+    return _scaled(_base_model_price(name), factor)
 
 
 def _copilot_card(name: str):
@@ -883,9 +913,11 @@ def _selected_card(name: str) -> tuple:
 @lru_cache(maxsize=8192)
 def model_tiers(name: str) -> tuple:
     """Return the selected rate card's context tiers, with the same alias/route rules."""
+    factor = _grok_build_alias(name)[1]
     mid, tiers, _info = _selected_card(_mode_price_name(name))
     return tuple(
-        (t["tier"]["size"], _with_openai_cache_write(mid, tuple(t["cost"]))) for t in tiers
+        (t["tier"]["size"], _scaled(_with_openai_cache_write(mid, tuple(t["cost"])), factor))
+        for t in tiers
     )
 
 
@@ -895,12 +927,13 @@ def reasoning_price(name: str, context_tokens: float | None = None) -> float:
     A context tier without its own reasoning rate bills reasoning at the tier's output.
     """
     out = model_price(name, context_tokens)[1]
+    factor = _grok_build_alias(name)[1]
     _mid, tiers, info = _selected_card(_mode_price_name(name))
     if context_tokens is not None:
         for t in reversed(tiers):
             if context_tokens > t["tier"]["size"]:
-                return float(t.get("reasoning", out))
-    return float(info.get("reasoning", out))
+                return float(t["reasoning"]) * factor if "reasoning" in t else out
+    return float(info["reasoning"]) * factor if "reasoning" in info else out
 
 
 def model_card_info(name: str) -> dict:
@@ -909,7 +942,18 @@ def model_card_info(name: str) -> dict:
     Tiers are (threshold, rates, reasoning rate or None); empty for guessed prices.
     """
     mid, tiers, info = _selected_card(_mode_price_name(name))
-    return _public_card(mid, {**info, "tiers": list(tiers)})
+    card = _public_card(mid, {**info, "tiers": list(tiers)})
+    factor = _grok_build_alias(name)[1]
+    if factor != 1.0:
+        # The card must show the rates model_price() charges, tiers included.
+        if "reasoning" in card:
+            card["reasoning"] = float(card["reasoning"]) * factor
+        if "tiers" in card:
+            card["tiers"] = [
+                (size, _scaled(rates, factor), None if r is None else float(r) * factor)
+                for size, rates, r in card["tiers"]
+            ]
+    return card
 
 
 def _base_model_price(name: str) -> tuple[float, float, float, float]:

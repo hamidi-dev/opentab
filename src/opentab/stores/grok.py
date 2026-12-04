@@ -26,12 +26,13 @@ from opentab.util import (
     tool_rows_from_turns,
 )
 
-# `grok usage` documents costUsdTicks as 10^10 ticks per USD.
-TICKS_PER_USD = 1e10
 UPDATES = "updates.jsonl"
 USAGE = "usage.json"
 SUMMARY = "summary.json"
 UNKNOWN_MODEL = "unknown (not recorded)"
+# How far apart usage.json's endedAt and the log's turn_completed may be and still be
+# one turn. Measured: ~10 ms.
+USAGE_MATCH_SECONDS = 5.0
 
 
 def default_grok_dir() -> str:
@@ -85,14 +86,6 @@ def _tokens(usage: dict) -> tuple[int, int, int, int]:
     return prompt - read - write, safe_int(usage.get("outputTokens")), read, write
 
 
-def _cost(usage: dict) -> float:
-    ticks = usage.get("costUsdTicks")
-    if isinstance(ticks, bool) or not isinstance(ticks, (int, float)):
-        return 0.0
-    value = float(ticks) / TICKS_PER_USD
-    return value if math.isfinite(value) and value > 0 else 0.0
-
-
 def _model_buckets(usage: dict, fallback_model: str) -> list[tuple[str, dict]]:
     # modelUsage splits a turn by model and carries each model's own cost. A turn without
     # it (or with an unreadable one) is one bucket under the session's recorded model.
@@ -114,11 +107,17 @@ class GrokStore:
     (the same turns as ``grok usage`` prints them). A subagent is an ordinary session
     directory; only its parent's ``subagents/<child id>/meta.json`` names the link.
     A fork copies its parent's turns, so inherited turns are dropped by prompt id.
+
+    Grok also writes a price per turn (``costUsdTicks``), but it is the API list price,
+    not what a SuperGrok subscriber paid. So, like Claude Code, every token is unpriced
+    and the ``$`` view estimates it; ``pricing`` maps the wire ids (``grok-4.7-build``,
+    ``-build-fast``) onto their cards, which reproduces Grok's own figure exactly.
     """
 
     combined = False
     source_name = "Grok"
-    records_cost = True
+    # Tokens only, as far as spend goes: $0 normally, a list-price estimate under "$".
+    records_cost = False
     records_reasoning = False
 
     def __init__(self, root_dir: str, args: argparse.Namespace):
@@ -150,8 +149,65 @@ class GrokStore:
         hits = sorted(glob.glob(pattern))
         return os.path.dirname(hits[0]) if hits else None
 
+    def _log_files(self) -> list[str]:
+        pattern = os.path.join(glob.escape(os.path.join(self.root_dir, "logs")), "unified*.jsonl*")
+        return sorted(p for p in glob.glob(pattern) if not p.endswith((".gz", ".zst", ".lock")))
+
+    def _read_calls(self, sids: set[str]) -> dict[str, list[tuple]]:
+        """`{sid: [(epoch, prompt tokens, cached, completion)]}`, oldest first.
+
+        Grok's shared log (``logs/unified.jsonl``) records each model request as
+        ``shell.turn.inference_done``: prompt tokens INCLUDING the cache read, and
+        completion tokens INCLUDING reasoning, with no model and no price. It is the
+        only per-request record, so it is what splits a turn into calls; a turn uses it
+        only when its calls add up to the turn exactly (see _call_rows). It rotates and
+        a headless run can log fewer calls than it made, so it is never the ledger.
+        """
+        # A rotated file repeats lines of its successor, so each distinct line counts
+        # as often as the file holding it MOST often, never the sum: two genuine
+        # identical requests in one file both stay.
+        best: dict[tuple, int] = {}
+        for path in self._log_files():
+            here: dict[tuple, int] = {}
+            try:
+                fh = open(path, encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            with fh:
+                for line in fh:
+                    if "shell.turn.inference_done" not in line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(rec, dict) or rec.get("msg") != "shell.turn.inference_done":
+                        continue
+                    sid, ctx = rec.get("sid"), rec.get("ctx")
+                    if sid not in sids or not isinstance(ctx, dict):
+                        continue
+                    epoch = iso_to_epoch(str(rec.get("ts") or ""))
+                    if epoch is None:
+                        continue
+                    row = (
+                        epoch,
+                        safe_int(ctx.get("prompt_tokens")),
+                        safe_int(ctx.get("cached_prompt_tokens")),
+                        safe_int(ctx.get("completion_tokens")),
+                    )
+                    key = (sid, *row)
+                    here[key] = here.get(key, 0) + 1
+            for key, count in here.items():
+                best[key] = max(best.get(key, 0), count)
+        out: dict[str, list[tuple]] = {}
+        for (sid, *row), count in best.items():
+            out.setdefault(sid, []).extend([tuple(row)] * count)
+        for rows in out.values():
+            rows.sort()
+        return out
+
     def cache_inputs(self) -> list[str]:
-        out: list[str] = []
+        out: list[str] = self._log_files()
         for d in self._session_dirs():
             out.extend(os.path.join(d, name) for name in (SUMMARY, UPDATES, USAGE))
             out.extend(
@@ -195,7 +251,64 @@ class GrokStore:
                     continue
                 parents.setdefault(child, sid)
                 metas.setdefault(child, meta)
+        # Break any hand-made cycle once, here, in a fixed order: root_of, recent_roots
+        # and the parse all read this map, so they agree on which session is the root.
+        for sid in sorted(parents):
+            cur, seen = parents.get(sid), {sid}
+            while cur is not None and cur not in seen:
+                seen.add(cur)
+                cur = parents.get(cur)
+            if cur == sid:
+                del parents[sid]
         return dirs, parents, metas
+
+    @staticmethod
+    def _subtree(root: str, dirs: dict[str, str], parents: dict[str, str]) -> set[str]:
+        children: dict[str, list[str]] = {}
+        for child, parent in parents.items():
+            children.setdefault(parent, []).append(child)
+        wanted, queue = {root}, [root]
+        while queue:
+            for child in children.get(queue.pop(), []):
+                if child in dirs and child not in wanted:
+                    wanted.add(child)
+                    queue.append(child)
+        return wanted
+
+    def _lists(self, sid: str, dirs: dict[str, str]) -> bool:
+        """Whether the parse keeps this session's own turns: the lookup gate.
+
+        A fork's copied turns are dropped by the parse, so a fork that never ran a turn
+        of its own must not be offered either; only forks pay for the full read.
+        """
+        d = dirs[sid]
+        if not self._has_usage(d):
+            return False
+        summary = _read_json(os.path.join(d, SUMMARY))
+        parent = summary.get("parent_session_id") if isinstance(summary, dict) else None
+        if not isinstance(parent, str) or parent == sid or parent not in dirs:
+            return True
+        try:
+            with open(os.path.join(d, UPDATES), encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+        except OSError:
+            text = ""
+        s = self._read_session(sid, d, text, None)
+        self._drop_inherited(s, {sid: s}, dirs)
+        return bool(s["turns_raw"])
+
+    @staticmethod
+    def _has_usage(d: str) -> bool:
+        # The same gate as the parse's "usage-less sessions are dropped", from the small
+        # file first: launching grok and quitting writes a session with neither.
+        doc = _read_json(os.path.join(d, USAGE))
+        if isinstance(doc, dict) and isinstance(doc.get("turns"), list) and doc["turns"]:
+            return True
+        try:
+            with open(os.path.join(d, UPDATES), encoding="utf-8", errors="replace") as fh:
+                return any('"turn_completed"' in line for line in fh)
+        except OSError:
+            return False
 
     @staticmethod
     def _walk_to_root(sid: str, parents: dict[str, str], dirs: dict[str, str]) -> str:
@@ -234,7 +347,7 @@ class GrokStore:
         newest: dict[str, tuple[int, str]] = {}
         for sid, d in dirs.items():
             last = self._last_active(d)
-            if last is None:
+            if last is None or not self._lists(sid, dirs):
                 continue
             root = self._walk_to_root(sid, parents, dirs)
             prev = newest.get(root)
@@ -254,7 +367,12 @@ class GrokStore:
         if self._dir_of(session_id) is None:
             return None
         dirs, parents, _metas = self._index()
-        return self._walk_to_root(session_id, parents, dirs)
+        root = self._walk_to_root(session_id, parents, dirs)
+        # A tree without usage is not listed, so naming it would send --goto and
+        # `cost` to a session the browser does not have.
+        if not any(self._lists(sid, dirs) for sid in self._subtree(root, dirs, parents)):
+            return None
+        return root
 
     def status_nodes(self, workflow_id: str) -> list[dict]:
         if self._sessions is not None and workflow_id in self._sessions:
@@ -262,15 +380,7 @@ class GrokStore:
         dirs, parents, metas = self._index()
         if workflow_id not in dirs:
             return []
-        children: dict[str, list[str]] = {}
-        for child, parent in parents.items():
-            children.setdefault(parent, []).append(child)
-        wanted, queue = {workflow_id}, [workflow_id]
-        while queue:
-            for child in children.get(queue.pop(), []):
-                if child in dirs and child not in wanted:
-                    wanted.add(child)
-                    queue.append(child)
+        wanted = self._subtree(workflow_id, dirs, parents)
         sessions = self._parse_dirs({sid: dirs[sid] for sid in wanted}, dirs, parents, metas)
         return self._tree_nodes(sessions, workflow_id)
 
@@ -292,8 +402,10 @@ class GrokStore:
         paths = [os.path.join(d, UPDATES) for d in selected.values()]
         texts = {os.path.dirname(p): t for p, t in read_files_parallel(paths)}
         raw: dict[str, dict] = {}
+        calls = self._read_calls(set(selected))
         for sid, d in selected.items():
             raw[sid] = self._read_session(sid, d, texts.get(d, ""), metas.get(sid))
+            raw[sid]["calls"] = calls.get(sid, [])
         # Fork ancestry is needed to drop inherited turns even when only one subtree
         # is being priced, so the chain is read here (prompt ids only) when absent.
         for s in raw.values():
@@ -302,10 +414,10 @@ class GrokStore:
         for sid, s in sessions.items():
             parent = parents.get(sid)
             s["parent_id"] = parent if parent in sessions and parent != sid else None
-        self._break_cycles(sessions)
         kept = self._keep_spending(sessions)
         for s in kept.values():
             self._finalize(s)
+            self._describe(s)
         self._link(kept)
         return kept
 
@@ -329,6 +441,8 @@ class GrokStore:
             "prompts": [],
             "tools": {},  # prompt id -> [tool names]
             "tool_ts": [],
+            "tool_events": [],  # (epoch, prompt id, name): which call asked for it
+            "calls": [],  # per-request rows from the shared log, see _read_calls
             "turns": [],
             "models": {},
         }
@@ -336,12 +450,12 @@ class GrokStore:
             s["agent"] = str(meta.get("subagent_type") or "") or "subagent"
             s["task"] = " ".join(str(meta.get("description") or meta.get("prompt") or "").split())
         self._read_updates(s, text, model)
-        if not s["turns_raw"]:
-            self._read_usage_json(s, d)
+        self._read_usage_json(s, d)
         return s
 
     def _read_updates(self, s: dict, text: str, model: str) -> None:
         seen_calls: set[str] = set()
+        seen_events: set[tuple[str, object]] = set()
         prompt_at: dict[object, int] = {}
         for line in text.split("\n"):
             if not line.strip():
@@ -363,7 +477,9 @@ class GrokStore:
                 if not isinstance(piece, str):
                     continue
                 umeta = update.get("_meta") if isinstance(update.get("_meta"), dict) else {}
-                index = umeta.get("promptIndex", len(s["prompts"]))
+                index = umeta.get("promptIndex")
+                if isinstance(index, bool) or not isinstance(index, int):
+                    index = ("chunk", len(s["prompts"]))  # unreadable: its own prompt
                 if index in prompt_at:
                     s["prompts"][prompt_at[index]]["title"] += piece
                 else:
@@ -372,29 +488,80 @@ class GrokStore:
             elif kind == "tool_call":
                 call_id = update.get("toolCallId")
                 name = update.get("title")
+                if not isinstance(call_id, str):
+                    call_id = None
                 if not isinstance(name, str) or not name or call_id in seen_calls:
                     continue
                 if isinstance(call_id, str):
                     seen_calls.add(call_id)
                 pid = meta.get("promptId")
                 s["tools"].setdefault(pid if isinstance(pid, str) else None, []).append(name)
+                epoch = iso_to_epoch(_ms_to_iso(ms))
+                if epoch is not None and isinstance(pid, str):
+                    s["tool_events"].append((epoch, pid, name))
                 if _ms_to_iso(ms):
                     s["tool_ts"].append(_ms_to_iso(ms))
             elif kind == "turn_completed":
                 usage = update.get("usage")
                 pid = update.get("prompt_id")
+                # A replayed record repeats its event id and time. The id alone is not
+                # unique: its counter restarts when a session is resumed.
+                event = meta.get("eventId")
+                if isinstance(event, str) and event:
+                    key = (event, ms)
+                    if key in seen_events:
+                        continue
+                    seen_events.add(key)
                 if isinstance(usage, dict):
                     ts = _ms_to_iso(_us_to_ms(rec.get("timestamp_us"))) or _ms_to_iso(ms)
                     s["turns_raw"].append((pid if isinstance(pid, str) else None, ts, usage))
         s["default_model"] = model
 
+    @staticmethod
+    def _turn_identity(usage: dict) -> tuple:
+        return tuple(
+            usage.get(k)
+            for k in (
+                "inputTokens",
+                "outputTokens",
+                "cachedReadTokens",
+                "totalTokens",
+                "costUsdTicks",
+            )
+        )
+
     def _read_usage_json(self, s: dict, d: str) -> None:
-        # Older Grok builds write no turn_completed records; usage.json's turns are the
-        # same accounting without prompt ids, so fork inheritance falls back to time.
+        # usage.json keeps the same turns as the log's turn_completed records, without
+        # prompt ids. Older Grok builds write only usage.json, and a session they started
+        # keeps those early turns only there after a newer build resumes it. So every
+        # usage.json turn the log does not already hold (matched on its exact counters
+        # and price) is added; fork inheritance then falls back to forked_at for them.
         doc = _read_json(os.path.join(d, USAGE))
         turns = doc.get("turns") if isinstance(doc, dict) else None
-        for t in turns if isinstance(turns, list) else []:
-            if isinstance(t, dict):
+        # Counters alone can repeat (two identical turns), so a match must also be close
+        # in time (usage.json's endedAt and the log record are ~10 ms apart), and pairs
+        # are taken closest first: a neighbouring identical turn must not claim a record.
+        logged = [
+            (self._turn_identity(usage), iso_to_epoch(ts)) for _pid, ts, usage in s["turns_raw"]
+        ]
+        rows = [t for t in (turns if isinstance(turns, list) else []) if isinstance(t, dict)]
+        pairs = []
+        for j, t in enumerate(rows):
+            key, ended = self._turn_identity(t), iso_to_epoch(str(t.get("endedAt") or ""))
+            for i, (k, at) in enumerate(logged):
+                if k != key:
+                    continue
+                gap = 0.0 if ended is None or at is None else abs(at - ended)
+                if gap <= USAGE_MATCH_SECONDS:
+                    pairs.append((gap, j, i))
+        used_rows: set[int] = set()
+        used_logged: set[int] = set()
+        for _gap, j, i in sorted(pairs):
+            if j not in used_rows and i not in used_logged:
+                used_rows.add(j)
+                used_logged.add(i)
+        for j, t in enumerate(rows):
+            if j not in used_rows:
                 s["turns_raw"].append((None, str(t.get("endedAt") or ""), t))
 
     def _fork_prompt_ids(self, sid: str, raw: dict[str, dict], dirs: dict[str, str]) -> set[str]:
@@ -436,16 +603,6 @@ class GrokStore:
             s["prompts"] = [p for p in s["prompts"] if (iso_to_epoch(p["ts"]) or 0) > cutoff]
 
     @staticmethod
-    def _break_cycles(sessions: dict[str, dict]) -> None:
-        for sid, s in sessions.items():
-            parent, seen = s["parent_id"], {sid}
-            while parent is not None and parent in sessions and parent not in seen:
-                seen.add(parent)
-                parent = sessions[parent]["parent_id"]
-            if parent == sid or (parent is not None and parent in seen):
-                s["parent_id"] = None
-
-    @staticmethod
     def _keep_spending(sessions: dict[str, dict]) -> dict[str, dict]:
         # Launching grok and quitting writes a usage-less session; drop those, but keep
         # a usage-less ancestor of one that spent, so the child does not become a root
@@ -483,55 +640,121 @@ class GrokStore:
             "unpriced_cache_write": 0,
         }
 
-    def _finalize(self, s: dict) -> None:
-        for pid, ts, usage in s["turns_raw"]:
-            buckets = _model_buckets(usage, s["default_model"])
-            # Tools ride on the turn's largest bucket so a multi-model turn does not
-            # split one call's usage share across models it never ran on.
-            lead = max(
-                range(len(buckets)), key=lambda i: safe_int(buckets[i][1].get("totalTokens"))
+    def _call_rows(self, s: dict, pid, usage: dict, start: float | None, end: float | None):
+        """The turn split into its requests, or None when the log does not prove it.
+
+        Calls belong to the turn when they fall in (previous turn's end, this turn's end]
+        and only when their count equals modelCalls and their prompt, cache-read and
+        completion sums equal the turn's: anything less (a rotated log, a call the log
+        missed, a multi-model turn whose split is unknown) keeps the one aggregate row.
+        """
+        if pid is None or end is None:
+            return None
+        buckets = _model_buckets(usage, s["default_model"])
+        if len(buckets) != 1:
+            return None
+        model, bucket = buckets[0]
+        # No slack past the turn's end: every logged request lands before its
+        # turn_completed (measured 0.06-3.3 s), and slack would steal the next turn's.
+        mine = [c for c in s["calls"] if (start is None or c[0] > start) and c[0] <= end]
+        if not mine or len(mine) != (safe_int(bucket.get("modelCalls")) or 1):
+            return None
+        sums = (sum(c[1] for c in mine), sum(c[2] for c in mine), sum(c[3] for c in mine))
+        want = (
+            safe_int(bucket.get("inputTokens")),
+            safe_int(bucket.get("cachedReadTokens")),
+            safe_int(bucket.get("outputTokens")),
+        )
+        if sums != want or safe_int(bucket.get("cacheCreationTokens")):
+            return None
+        # A tool call is announced just after the request that asked for it.
+        tools: list[list[str]] = [[] for _ in mine]
+        for at, tool_pid, name in s["tool_events"]:
+            if tool_pid != pid:
+                continue
+            idx = max((i for i, c in enumerate(mine) if c[0] <= at), default=0)
+            tools[idx].append(name)
+        rows = []
+        for (at, prompt, cached, completion), names in zip(mine, tools):
+            read = min(cached, prompt)
+            rows.append(
+                (
+                    model,
+                    {
+                        "ts": _ms_to_iso(at * 1000.0),
+                        "input": prompt - read,
+                        "output": completion,
+                        "cache_read": read,
+                        "cache_write": 0,
+                        "context_tokens": prompt,  # one request: its real prompt size
+                        "tools": names,
+                        "calls": 1,
+                    },
+                )
             )
-            for i, (model, bucket) in enumerate(buckets):
-                inp, out, read, write = _tokens(bucket)
-                cost = _cost(bucket)
-                calls = safe_int(bucket.get("modelCalls")) or 1
-                total = inp + out + read + write
-                if total == 0 and cost == 0:
+        return rows
+
+    def _finalize(self, s: dict) -> None:
+        s["per_call"] = bool(s["turns_raw"])
+        prev_end = s["forked_at"]
+        for pid, ts, usage in s["turns_raw"]:
+            end = iso_to_epoch(ts)
+            split = self._call_rows(s, pid, usage, prev_end, end)
+            prev_end = end if end is not None else prev_end
+            if split is None:
+                s["per_call"] = False
+                split = self._aggregate_rows(s, pid, ts, usage)
+            for model, row in split:
+                total = row["input"] + row["output"] + row["cache_read"] + row["cache_write"]
+                if total == 0:
                     continue
                 s["turns"].append(
                     {
-                        "ts": ts,
                         "depth": 0,
                         "agent": "-",
                         "effort": "",
                         "model_name": model,
-                        "cost": cost,
-                        "input": inp,
-                        "output": out,
+                        "cost": 0.0,  # Grok's price is list price, not spend; "$" estimates it
                         "reasoning": 0,
-                        "cache_read": read,
-                        "cache_write": write,
                         "tokens_total": total,
-                        # One row is a whole turn, often several requests: no honest
-                        # per-request prompt size, so no long-context tier or curve.
-                        "context_tokens": None,
-                        "tools": list(s["tools"].get(pid, [])) if i == lead and pid else [],
-                        "calls": calls,
+                        **row,
                     }
                 )
                 acc = s["models"].setdefault(model, self._new_acc())
-                acc["runs"] += calls
-                acc["input"] += inp
-                acc["output"] += out
-                acc["cache_read"] += read
-                acc["cache_write"] += write
+                acc["runs"] += row["calls"]
                 acc["tokens_total"] += total
-                acc["cost"] += cost
-                if cost == 0:
-                    acc["unpriced_input"] += inp
-                    acc["unpriced_output"] += out
-                    acc["unpriced_cache_read"] += read
-                    acc["unpriced_cache_write"] += write
+                for k in ("input", "output", "cache_read", "cache_write"):
+                    acc[k] += row[k]
+                    acc["unpriced_" + k] += row[k]
+
+    def _aggregate_rows(self, s: dict, pid, ts: str, usage: dict) -> list[tuple[str, dict]]:
+        buckets = _model_buckets(usage, s["default_model"])
+        # Tools ride on the turn's largest bucket so a multi-model turn does not split
+        # one call's usage share across models it never ran on.
+        lead = max(range(len(buckets)), key=lambda i: safe_int(buckets[i][1].get("totalTokens")))
+        rows = []
+        for i, (model, bucket) in enumerate(buckets):
+            inp, out, read, write = _tokens(bucket)
+            rows.append(
+                (
+                    model,
+                    {
+                        "ts": ts,
+                        "input": inp,
+                        "output": out,
+                        "cache_read": read,
+                        "cache_write": write,
+                        # A whole turn, often several requests: no honest prompt size,
+                        # so no long-context tier and no point on a context curve.
+                        "context_tokens": None,
+                        "tools": list(s["tools"].get(pid, [])) if i == lead and pid else [],
+                        "calls": safe_int(bucket.get("modelCalls")) or 1,
+                    },
+                )
+            )
+        return rows
+
+    def _describe(self, s: dict) -> None:
         summary = s["summary"]
         prompts = [p for p in s["prompts"] if p["title"].strip()]
         s["prompts"] = prompts
@@ -774,10 +997,11 @@ class GrokStore:
         return True
 
     def supports_context_curve(self, workflow_id: str) -> bool:
-        # A turn row sums every request of the turn, so its input + cache read is not a
-        # prompt size: a curve (and the compaction markers drawn from it) would be
-        # invented. Codex has the same shape and makes the same call.
-        return False
+        # Only when every root turn was split into its requests by the shared log: an
+        # aggregate row sums several prompts, so a curve (and the compaction markers
+        # drawn from it) would be invented there. Codex makes the same call.
+        s = self._parse().get(workflow_id)
+        return bool(s and s.get("per_call"))
 
     def tool_breakdown(self, workflow_id: str) -> list[dict]:
         return tool_rows_from_turns(self._subtree_turns(workflow_id))

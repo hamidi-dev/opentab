@@ -1467,3 +1467,29 @@ def test_row_tier_split_separates_long_context_and_unknown_context_spend():
         }
         tiered, total, unknown = row_tier_split(row)
         assert (tiered, total, unknown) == (8.0, 16.0, 4.0)
+
+
+def test_grok_build_wire_ids_price_as_their_base_card():
+    # Grok Build logs "grok-4.7-build" for the model its picker calls grok-4.7, and
+    # prices it identically; "-build-fast" is documented as 2x. "grok-build-0.1" is a
+    # different, cheaper model and must not be what the suffix folds onto.
+    base = ot.model_price("grok-4.7")
+    assert ot.model_price("grok-4.7-build") == base
+    assert ot.model_price("xai/grok-4.7-build") == base
+    assert ot.model_price("grok-4.7-build-fast") == tuple(v * 2 for v in base)
+    assert ot.reasoning_price("grok-4.7-build-fast") == base[1] * 2
+    assert ot.has_known_price("grok-4.7-build")
+    assert ot.model_price("grok-build-0.1") != base
+    # No base card: stays an honest unknown rather than borrowing another model's rates.
+    assert not ot.has_known_price("grok-99-build")
+
+
+def test_grok_build_fast_scales_context_tiers_and_the_card_it_shows():
+    long = 200001
+    base = ot.model_price("grok-4.7", long)
+    assert base != ot.model_price("grok-4.7")  # the bundled card has a long-context tier
+    assert ot.model_price("grok-4.7-build-fast", long) == tuple(v * 2 for v in base)
+    assert ot.model_price("grok-4.7-build", long) == base
+    card = ot.model_card_info("grok-4.7-build-fast")
+    base_card = ot.model_card_info("grok-4.7")
+    assert [t[1] for t in card["tiers"]] == [tuple(v * 2 for v in t[1]) for t in base_card["tiers"]]
