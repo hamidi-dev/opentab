@@ -527,7 +527,7 @@ Opening an execution queues optional `node_timeline(root_id, node_id)` on the
 exact owning leaf after a loading frame. Only that execution's rows and prompts
 are used, at `depth=0` with unchanged content keys; `None` is unavailable and `[]`
 is valid empty. Local OpenCode, Claude Code, Codex, OMP, Copilot and Hermes support it;
-Gemini, Antigravity and Remote do not. Exact IDs and verified ownership are required,
+Gemini, Antigravity, Grok and Remote do not. Exact IDs and verified ownership are required,
 never sibling/name joins; ambiguous records fail closed and demo blocks reads.
 The drill does not replace the root timeline: session Turns/Context and ordinary
 exports retain their root scope. The web has separate execution-scoped traces

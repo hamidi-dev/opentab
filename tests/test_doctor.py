@@ -22,7 +22,7 @@ from tests._support import _parse, fake_herdr
 _FLAGS = (
     "--db", "--claude-dir", "--codex-dir", "--hermes-db", "--copilot-dir",
     "--vscode-dir", "--pi-dir", "--omp-dir", "--openclaw-dir", "--zaly-dir",
-    "--gemini-dir", "--antigravity-dir",
+    "--gemini-dir", "--antigravity-dir", "--grok-dir",
 )  # fmt: skip
 
 # Anything in the ambient environment that would change a verdict.
@@ -30,6 +30,7 @@ _ENV_KEYS = (
     "COPILOT_OTEL_FILE_EXPORTER_PATH",
     "CLAUDE_CONFIG_DIR",
     "GEMINI_CLI_HOME",
+    "GROK_HOME",
     "OPENTAB_NO_INIT_COLOR",
     "HERDR_ENV",
     "HERDR_SOCKET_PATH",

@@ -239,6 +239,7 @@ _EXPORTS = (
     ),
     ("opentab.stores.antigravity", ("AntigravityStore",)),
     ("opentab.stores.cached", ("CachedStore",)),
+    ("opentab.stores.grok", ("GrokStore", "default_grok_dir")),
     (
         "opentab.stores.claude",
         (

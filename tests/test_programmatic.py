@@ -420,6 +420,7 @@ def test_programmatic_option_surface_matches_the_pre_help_baseline():
         "--zaly-dir",
         "--gemini-dir",
         "--antigravity-dir",
+        "--grok-dir",
         "--csv",
         "--jsonl",
     }
@@ -771,6 +772,7 @@ def test_programmatic_catalog_rejects_session_and_source_filters_before_store_op
         (["--zaly-dir", "/tmp/zaly"], "--zaly-dir"),
         (["--gemini-dir", "/tmp/gemini"], "--gemini-dir"),
         (["--antigravity-dir", "/tmp/antigravity"], "--antigravity-dir"),
+        (["--grok-dir", "/tmp/grok"], "--grok-dir"),
         (["--csv", "/tmp/requests.csv"], "--csv"),
         (["--jsonl", "/tmp/requests.jsonl"], "--jsonl"),
         (["--remotes", "/tmp/remotes"], "--remotes"),

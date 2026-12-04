@@ -46,6 +46,7 @@ from opentab.sources import (
     SOURCE_LABELS,
     _default_antigravity_dir,
     _default_gemini_dir,
+    _default_grok_dir,
     _default_omp_dir,
     _default_openclaw_dir,
     _default_pi_dir,
@@ -119,13 +120,14 @@ def _add_global_args(parser: argparse.ArgumentParser) -> None:
             "zaly",
             "gemini",
             "antigravity",
+            "grok",
             "all",
             "remote",
         ),
         default="auto",
         help="sources to load (default: auto merges present local harnesses): "
         "opencode, claude, codex, hermes, csv, jsonl, copilot, vscode, pi, omp, "
-        "openclaw, zaly, gemini, antigravity, all, remote (saved machine summaries). "
+        "openclaw, zaly, gemini, antigravity, grok, all, remote (saved machine summaries). "
         "--source is a deprecated alias; see docs/sources.md",
     )
     parser.add_argument(
@@ -196,6 +198,12 @@ def _add_global_args(parser: argparse.ArgumentParser) -> None:
         default=_default_antigravity_dir(),
         help="Gemini home directory holding antigravity/conversations/*.db (for "
         "--harness antigravity); honors $GEMINI_CLI_HOME, default ~/.gemini",
+    )
+    parser.add_argument(
+        "--grok-dir",
+        default=_default_grok_dir(),
+        help="Grok Build home directory holding sessions/ (for --harness grok); "
+        "honors $GROK_HOME, default ~/.grok",
     )
     parser.add_argument(
         "--csv",
@@ -421,6 +429,7 @@ _SOURCE_PATH_DESTS = {
     "zaly_dir",
     "gemini_dir",
     "antigravity_dir",
+    "grok_dir",
     "csv",
     "jsonl",
 }
@@ -440,6 +449,7 @@ _LOCAL_SOURCE_CHOICES = (
     "zaly",
     "gemini",
     "antigravity",
+    "grok",
     "all",
 )
 _STATUS_SOURCES = (
@@ -454,6 +464,7 @@ _STATUS_SOURCES = (
     "zaly",
     "gemini",
     "antigravity",
+    "grok",
 )
 _STATUS_SOURCE_CHOICES = ("auto", *_STATUS_SOURCES, "all")
 
@@ -678,11 +689,12 @@ def _build_parser(machine: bool = True) -> argparse.ArgumentParser:
             "zaly_dir",
             "gemini_dir",
             "antigravity_dir",
+            "grok_dir",
             "demo",
         },
         source_choices=_STATUS_SOURCE_CHOICES,
         source_help="local harness to price: auto (default), all, opencode, claude, codex, "
-        "hermes, copilot, pi, omp, openclaw, zaly, gemini, antigravity; auto/all check every present one",
+        "hermes, copilot, pi, omp, openclaw, zaly, gemini, antigravity, grok; auto/all check every present one",
     )
     status.add_argument(
         "targets",
@@ -724,6 +736,7 @@ def _build_parser(machine: bool = True) -> argparse.ArgumentParser:
             "zaly_dir",
             "gemini_dir",
             "antigravity_dir",
+            "grok_dir",
             "no_state",
             "no_worktrees",
         },
@@ -740,6 +753,7 @@ def _build_parser(machine: bool = True) -> argparse.ArgumentParser:
             "zaly",
             "gemini",
             "antigravity",
+            "grok",
         ),
         source_help="local resumable harness (default: all cached local harnesses)",
     )

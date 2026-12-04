@@ -29,6 +29,7 @@ _SOURCE_PATH_ARGS = frozenset(
         "zaly_dir",
         "gemini_dir",
         "antigravity_dir",
+        "grok_dir",
         "csv",
         "jsonl",
     }
