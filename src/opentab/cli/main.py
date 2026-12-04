@@ -68,6 +68,7 @@ from opentab.stores.gemini import (
     gemini_max_count_label,
     gemini_retention,
 )
+from opentab.stores.grok import GROK_RETENTION_WARNING_ID, grok_retention
 from opentab.tui import bindings
 from opentab.util import (
     git_root,
@@ -2071,6 +2072,36 @@ def _offer_retention_warnings(
         _offer_claude_retention_warning(app, can_persist)
     if source_key == "gemini" or os.path.isdir(os.path.join(args.gemini_dir, "tmp")):
         _offer_gemini_retention_warning(app, can_persist)
+    grok_dir = getattr(args, "grok_dir", "")
+    if source_key == "grok" or (grok_dir and os.path.isdir(os.path.join(grok_dir, "sessions"))):
+        _offer_grok_retention_warning(app, grok_dir, can_persist)
+
+
+def _offer_grok_retention_warning(app: App, grok_dir: str, can_persist: bool) -> None:
+    retention = grok_retention(grok_dir or None)
+    if not retention.needs_warning:
+        return
+    headline = (
+        "OpenTab cannot verify when Grok Build deletes idle sessions."
+        if retention.unknown
+        else f"Grok Build deletes sessions idle for {retention.days} days."
+    )
+    app.offer_startup_warning(
+        {
+            "id": GROK_RETENTION_WARNING_ID,
+            "title": "WARNING · Grok Build history expires",
+            "headline": headline,
+            "lines": [
+                "When a session folder is deleted, its tokens and cost estimates",
+                "disappear from OpenTab permanently. 'All time' only covers files on disk.",
+                "",
+                "Keep long-term history:",
+                _home_path(retention.path),
+                "remove cleanup_ttl_days from [storage], or set it to 0",
+            ],
+        },
+        can_persist=can_persist,
+    )
 
 
 def _offer_gemini_retention_warning(app: App, can_persist: bool) -> None:

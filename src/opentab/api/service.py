@@ -17,10 +17,10 @@ from opentab.accounting.pricing import (
     is_copilot_model,
     is_local_provider,
     model_card_info,
-    model_context_window,
     model_price,
     price_source_meta,
     reasoning_price,
+    row_context_window,
 )
 from opentab.accounting.tiers import (
     node_api_cost,
@@ -753,7 +753,7 @@ class OpenTabService:
                     {
                         "time": str(row.get("time") or ""),
                         "tokens": int(size),
-                        "window_tokens": model_context_window(model),
+                        "window_tokens": row_context_window({**row, "model_name": model}),
                         "cached_share": cached_share(row),
                     }
                 )

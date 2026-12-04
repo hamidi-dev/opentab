@@ -752,3 +752,133 @@ def test_a_fork_shows_traces_only_for_turns_it_owns():
         )
         trace = _store(home).turn_content(FORK_SID)
         assert [e["text"] for events in trace.values() for e in events] == ["OK."]
+
+
+def _result(sid, call_id, text, ms, prompt_id, stream):
+    update = {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": call_id,
+        "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": text}}],
+    }
+    return _rec(sid, update, ms, promptId=prompt_id, streamStartMs=stream)
+
+
+def test_a_tool_call_id_reused_after_a_resume_is_a_new_call_with_its_own_result():
+    with tempfile.TemporaryDirectory() as tmp:
+        home, cwd = os.path.join(tmp, ".grok"), os.path.join(tmp, "repo")
+        os.makedirs(cwd)
+        a_open = _tool(ROOT_SID, "grep", "call-0", "a", T0 + 1000)
+        a_open["params"]["_meta"]["streamStartMs"] = T0 + 500
+        b_open = _tool(ROOT_SID, "grep", "call-0", "b", T0 + 61000)  # counter restarted
+        b_open["params"]["_meta"]["streamStartMs"] = T0 + 60500
+        _session(
+            home,
+            ROOT_SID,
+            cwd,
+            [
+                a_open,
+                _result(ROOT_SID, "call-0", "A result", T0 + 1100, "a", T0 + 500),
+                _done(ROOT_SID, "a", _usage(1000, 0, 10, 0), T0 + 2000),
+                b_open,
+                _result(ROOT_SID, "call-0", "B result", T0 + 61100, "b", T0 + 60500),
+                _done(ROOT_SID, "b", _usage(1000, 0, 10, 0), T0 + 62000),
+            ],
+        )
+        store = _store(home)
+        rows = store.message_timeline(ROOT_SID)
+        assert [r["tools"] for r in rows] == [["grep"], ["grep"]]
+        trace = store.turn_content(ROOT_SID)
+        assert [trace[r["content_key"]][0]["output"] for r in rows] == ["A result", "B result"]
+        # A full read of A must not pick up B's later result for the reused id.
+        only_a = store.turn_content(ROOT_SID, rows[0]["content_key"])
+        assert only_a[rows[0]["content_key"]][0]["output"] == "A result"
+
+
+def test_a_split_turn_record_without_a_stream_start_is_not_guessed_onto_a_row():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = _two_call_session(tmp)
+        _log(home, ROOT_SID, [(T0 + 2000, 30000, 0, 100), (T0 + 4900, 32000, 29000, 50)])
+        d = os.path.join(home, "sessions", os.listdir(os.path.join(home, "sessions"))[0], ROOT_SID)
+        stray = _rec(
+            ROOT_SID,
+            {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "?"}},
+            T0 + 2100,
+            promptId="p1",
+        )
+        late = _chunk(ROOT_SID, "agent_message_chunk", "after", T0 + 5500, T0 + 5400, "p1")
+        # Both rows hold real content, so a guess would have somewhere to land.
+        real = [
+            _chunk(ROOT_SID, "agent_message_chunk", "one", T0 + 900, T0 + 500, "p1"),
+            _chunk(ROOT_SID, "agent_message_chunk", "two", T0 + 3500, T0 + 3000, "p1"),
+        ]
+        with open(os.path.join(d, "updates.jsonl"), "a", encoding="utf-8") as fh:
+            for rec in (*real, stray, late):
+                fh.write(json.dumps(rec) + "\n")
+        trace = _store(home).turn_content(ROOT_SID)
+        texts = [e.get("text") for events in trace.values() for e in events if e["kind"] == "text"]
+        assert sorted(texts) == ["one", "two"]
+
+
+def test_a_malformed_shared_log_record_is_skipped():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = _two_call_session(tmp)
+        _log(home, ROOT_SID, [(T0 + 2000, 30000, 0, 100), (T0 + 4900, 32000, 29000, 50)])
+        with open(os.path.join(home, "logs", "unified.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(
+                json.dumps(
+                    {
+                        "ts": "2026-11-26T17:15:01Z",
+                        "msg": "shell.turn.inference_done",
+                        "sid": [],
+                        "ctx": {},
+                    }
+                )
+                + "\n"
+            )
+        assert len(_store(home).message_timeline(ROOT_SID)) == 2
+
+
+def test_retention_warns_only_when_a_config_layer_turns_cleanup_on():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = os.path.join(tmp, ".grok")
+        os.makedirs(home)
+        assert not ot.grok_retention(home).needs_warning  # default: kept forever
+
+        def write(name, text):
+            with open(os.path.join(home, name), "w", encoding="utf-8") as fh:
+                fh.write(text)
+
+        write("config.toml", "[storage]\ncleanup_ttl_days = 0  # off\n[ui]\ncleanup_ttl_days = 3\n")
+        assert not ot.grok_retention(home).needs_warning  # 0 is off; [ui] is not storage
+        write("config.toml", "[storage]\ncleanup_ttl_days = 30\n")
+        write("managed_config.toml", "storage.cleanup_ttl_days = 7\n")
+        r = ot.grok_retention(home)
+        assert (r.days, os.path.basename(r.path), r.needs_warning) == (
+            7,
+            "managed_config.toml",
+            True,
+        )
+        write("requirements.toml", '[storage]\ncleanup_ttl_days = "soon"\n')
+        assert ot.grok_retention(home).unknown  # unreadable fails open: warn
+
+
+def test_turns_carry_the_session_effort_and_its_real_context_window():
+    with tempfile.TemporaryDirectory() as tmp:
+        home, _cwd, root = _tree(tmp)
+        with open(os.path.join(root, "signals.json"), "w", encoding="utf-8") as fh:
+            json.dump({"contextWindowTokens": 256000}, fh)
+        with open(os.path.join(root, "chat_history.jsonl"), "w", encoding="utf-8") as fh:
+            for effort in ("high", "high"):
+                fh.write(json.dumps({"type": "assistant", "reasoning_effort": effort}) + "\n")
+        store = _store(home)
+        store.workflows()
+        own = [r for r in store.message_timeline(ROOT_SID) if not r["depth"]]
+        assert {(r["effort"], r["context_window"]) for r in own} == {("high", 256000)}
+        assert ot.row_context_window(own[0]) == 256000
+        # A session that changed effort stays unknown rather than guessing per turn.
+        with open(os.path.join(root, "chat_history.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"type": "assistant", "reasoning_effort": "low"}) + "\n")
+        fresh = _store(home)
+        fresh.workflows()
+        assert {r["effort"] for r in fresh.message_timeline(ROOT_SID) if not r["depth"]} == {""}

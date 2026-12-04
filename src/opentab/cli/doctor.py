@@ -47,6 +47,7 @@ from opentab.stores.gemini import (
     gemini_max_count_label,
     gemini_retention,
 )
+from opentab.stores.grok import default_grok_dir, grok_retention
 from opentab.tui import bindings
 from opentab.util import (
     env_flag,
@@ -560,6 +561,23 @@ def harness_rows(args: argparse.Namespace, full: bool = False) -> list[Row]:
                     "Gemini retention",
                     f"{_tilde(retention.settings_path, full)} · {detail}",
                     'set `"general": {"sessionRetention": {"enabled": false}}`; cleanup runs on every gemini launch and takes subagent transcripts with it',
+                )
+            )
+    grok_dir = getattr(args, "grok_dir", "") or default_grok_dir()
+    if "grok" in present or os.path.isdir(os.path.join(grok_dir, "sessions")):
+        retention = grok_retention(grok_dir)
+        if retention.needs_warning:
+            detail = (
+                "storage.cleanup_ttl_days unreadable → cleanup may run"
+                if retention.unknown
+                else f"storage.cleanup_ttl_days = {retention.days} → idle sessions are deleted"
+            )
+            rows.append(
+                Row(
+                    WARN,
+                    "Grok retention",
+                    f"{_tilde(retention.path, full)} · {detail}",
+                    "remove `cleanup_ttl_days` from `[storage]` (or set it to 0); a deleted session folder takes its usage out of opentab for good",
                 )
             )
     rank = {OK: 0, BAD: 1, WARN: 2, INFO: 3}

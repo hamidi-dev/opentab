@@ -75,6 +75,7 @@ _EXPORTS = (
             "invalidate_price_cache",
             "is_local_provider",
             "model_context_window",
+            "row_context_window",
             "model_family",
             "model_card_info",
             "model_matches",
@@ -239,7 +240,16 @@ _EXPORTS = (
     ),
     ("opentab.stores.antigravity", ("AntigravityStore",)),
     ("opentab.stores.cached", ("CachedStore",)),
-    ("opentab.stores.grok", ("GrokStore", "default_grok_dir")),
+    (
+        "opentab.stores.grok",
+        (
+            "GROK_RETENTION_WARNING_ID",
+            "GrokRetention",
+            "GrokStore",
+            "default_grok_dir",
+            "grok_retention",
+        ),
+    ),
     (
         "opentab.stores.claude",
         (
