@@ -2348,6 +2348,8 @@ def _run(args: argparse.Namespace) -> int:
     # first, then a fleet import that silently dropped what the user named, then a
     # goto that matched nothing (which still lands you in a usable TUI).
     fleet_hint = getattr(store, "fleet_warning", "")
+    if goto is None and app.home_on_start:
+        app.open_home()  # land on the digest; Esc goes on to the restored browse view
     if goto is not None:
         # goto_session clears a narrowed range that hides the target; no screen is needed.
         app.goto_session(goto[1], tab=getattr(args, "tab", None))

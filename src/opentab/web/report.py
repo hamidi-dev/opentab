@@ -44,6 +44,7 @@ from opentab.persistence.session_tags import TagError
 from opentab.persistence.work_items import WorkItemError
 from opentab.presentation.themes import DEFAULT_THEME, state_color_hex
 from opentab.presentation.whats_new import public_payload
+from opentab.tui.views import home as home_views
 from opentab.util import (
     cached_share,
     context_size,
@@ -451,6 +452,7 @@ def build_payload(app: App, *, live_tags: bool = False, include_annotations: boo
                 "title": w.title,
                 "project": app.project_root(w.directory),
                 "date": w.created_at,
+                "last": w.ended_at or w.created_at,
                 # Active work only; null means the backend cannot separate idle time.
                 "dur": w.worked_seconds,
                 "usageSeconds": w.usage_seconds,
@@ -507,6 +509,7 @@ def build_payload(app: App, *, live_tags: bool = False, include_annotations: boo
         "whatif": _whatif_payload(app),
         "whatsNew": public_payload(__version__),
         "machineMeta": _machine_meta_payload(app),
+        "home": _home_payload(app),
     }
     if tags is not None:
         out["tags"] = tags
@@ -515,6 +518,43 @@ def build_payload(app: App, *, live_tags: bool = False, include_annotations: boo
         if work is not None:
             out["work"] = work
     return out
+
+
+def _home_payload(app: App) -> dict:
+    """Home facts that need turn rows or plans; cost-mode figures are computed in JS."""
+    from dataclasses import asdict
+
+    try:
+        cockpit = app.home_cockpit()
+    except Exception:  # noqa: BLE001 -- Home is a summary; it must never break the report
+        return {"live": {}, "plans": [], "retention": []}
+    live = {
+        item.session.id: {
+            "context": item.context,
+            "trend": item.trend,
+            "turnsLeft": item.turns_left,
+            "model": item.model,
+            "turns": item.turns,
+        }
+        for item in cockpit.live
+    }
+    retention = [
+        [harness, days, expiring]
+        for harness, days, expiring in app._home_retention(
+            [
+                home_views.HomeSession(
+                    w.id, w.created_at, w.ended_at or w.created_at, 0.0, "", "", source=w.source
+                )
+                for w in app.all_workflows
+            ],
+            cockpit.now,
+        )
+    ]
+    return {
+        "live": live,
+        "plans": [asdict(plan) for plan in cockpit.plans],
+        "retention": retention,
+    }
 
 
 def _machine_meta_payload(app: App) -> dict:

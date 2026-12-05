@@ -141,6 +141,8 @@ class Key(NamedTuple):
             boundary = len(text) - len(" mode")
         elif self.id == "trends-chart-cursor":
             boundary = len(_chart_arrows(app))
+        elif self.id == "home-panels":
+            boundary = len(_home_panel_keys(app))
         else:
             boundary = len(self.chip_keys(app))
         out = []
@@ -178,6 +180,10 @@ def in_price_drill(app: App) -> bool:
 
 def in_trends(app: App) -> bool:
     return app.overlay_top == "trends"
+
+
+def in_home(app: App) -> bool:
+    return app.overlay_top == "home"
 
 
 def in_main(app: App) -> bool:
@@ -225,6 +231,8 @@ def binding_context(app: App) -> str:
         return "work"
     if in_prices(app):
         return "prices.sessions" if in_price_drill(app) else "prices"
+    if in_home(app):
+        return "home"
     if in_trends(app):
         if app.trend_drill is not None:
             return "trends.drill"
@@ -267,6 +275,8 @@ def _context_label(app: App) -> str:
         return "Prices · sessions"
     if in_prices(app):
         return "Prices"
+    if in_home(app):
+        return "Home"
     if in_trends(app):
         if app.trend_model_drill:
             return "Trends · Models · " + ("Economics" if app.trend_economics else "Sessions")
@@ -295,6 +305,13 @@ def _summary_trend(app: App) -> bool:
 def _ranked_trend(app: App) -> bool:
     # Sortable-column vocabulary is the single source for which tabs are ranked rows.
     return bool(app.trend_sort_options())
+
+
+def _home_panel_keys(app: App) -> str:
+    labels = [app.keymap.label("home", f"panel_{i}") for i in range(1, 6)]
+    if all(labels) and labels == [str(i) for i in range(1, 6)]:
+        return "1-5"
+    return "/".join(label for label in labels if label)
 
 
 def _trend_pager_alias(app: App) -> str:
@@ -1136,6 +1153,82 @@ KEYS: tuple[Key, ...] = (
         when=lambda app: not app.store.demo and (in_main(app) or in_price_list(app)),
     ),
     Key(
+        id="home-enter",
+        ctx="home",
+        actions=("select",),
+        summary="open the view behind this cell — Esc comes back here",
+        section="here",
+        when=in_home,
+        chip="open",
+    ),
+    Key(
+        id="home-move",
+        ctx="home",
+        actions=("down", "up", "left", "right"),
+        summary="move between cells; h/l cross tile columns",
+        section="here",
+        when=in_home,
+        chip="move",
+        chip_actions=("down", "up", "left", "right"),
+    ),
+    Key(
+        id="home-panels",
+        ctx="home",
+        actions=("panel_1", "panel_2", "panel_3", "panel_4", "panel_5", "next_panel", "prev_panel"),
+        summary="jump to a panel by its number; Tab / Shift-Tab step through them",
+        section="here",
+        when=in_home,
+        segments=lambda app: [(f"{_home_panel_keys(app)} panels", False)]
+        if _home_panel_keys(app)
+        else [],
+    ),
+    Key(
+        id="home-launch",
+        ctx="home",
+        actions=("launch",),
+        summary="resume the selected session in its own tool",
+        section="here",
+        when=lambda app: in_home(app) and not app.store.demo,
+        chip="resume",
+    ),
+    Key(
+        id="home-modes",
+        ctx="home",
+        actions=("mode_time", "mode_projects", "mode_harnesses", "mode_machines"),
+        summary="the explorer, by time · project · harness · machine",
+        section="here",
+        when=in_home,
+    ),
+    Key(
+        id="home-start",
+        ctx="home",
+        actions=("toggle_start",),
+        summary=lambda app: "start in the explorer instead"
+        if app.home_on_start
+        else "start on Home",
+        section="here",
+        when=in_home,
+    ),
+    Key(
+        id="home-close",
+        ctx="home",
+        actions=("close*",),
+        summary="the full explorer",
+        section="here",
+        when=in_home,
+        chip="explorer",
+        chip_actions=("close",),
+    ),
+    Key(
+        id="home-quit",
+        ctx="home",
+        actions=("quit",),
+        summary="quit",
+        section="global",
+        when=in_home,
+        chip="quit",
+    ),
+    Key(
         id="trends-tabs",
         ctx=binding_context,
         actions=("tab_prev", "tab_next"),
@@ -1355,6 +1448,13 @@ KEYS: tuple[Key, ...] = (
         if app.active_tab_name() == "Tools" and app.active_tool_drill is not None
         else "back to the Trends session list"
         if in_session(app) and app._trend_return is not None and app._trend_return[0] == "drill"
+        else "back to Home"
+        if app._home_return
+        and app._trend_return is None
+        and (
+            app.view == "session"
+            or not (app.zoom_model or app.zoom_source or app.zoom_machine or app.zoom_project)
+        )
         else "step back out — session → zoom → browse",
         section="nav",
         when=lambda app: in_main(app) and app.view != "browse",
@@ -1543,6 +1643,15 @@ KEYS: tuple[Key, ...] = (
         active=lambda app: app.trends,
     ),
     Key(
+        id="home",
+        ctx="main",
+        actions=("home",),
+        summary="home — live cockpit and dashboard tiles",
+        section="global",
+        when=in_main,
+        chip="home",
+    ),
+    Key(
         id="prices",
         ctx=binding_context,
         actions=("prices",),
@@ -1687,6 +1796,7 @@ FOOTER_ORDER = (
     "range",
     "source",
     "prices-refresh",
+    "home",
     "trends",
     "prices",
     "ignore",
@@ -1698,6 +1808,18 @@ FOOTER_ORDER = (
     "whats-new",
     "help",
     "quit",
+)
+
+# Home is the calm screen: its footer names only these, in this order.
+HOME_FOOTER = (
+    "home-enter",
+    "home-move",
+    "home-panels",
+    "home-launch",
+    "trends",
+    "prices",
+    "home-close",
+    "home-quit",
 )
 
 SECTIONS = ("here", "nav", "pickers", "global")
@@ -1768,6 +1890,8 @@ def footer_entries(app: App) -> list[Key]:
             )
         )
         return [BY_ID[key] for key in ids if BY_ID[key].shown(app)]
+    if in_home(app) and not app.help:
+        return [BY_ID[key] for key in HOME_FOOTER + ("help",) if BY_ID[key].shown(app)]
     entries = []
     for key_id in FOOTER_ORDER:
         if _on_trace(app) and key_id not in (

@@ -103,6 +103,25 @@ transcript formats. `CombinedStore` routes those checks to the owning backend.
 Harnesses for a merged scope, and Machines where a fleet breakdown is useful.
 Dispatch by tab name rather than assuming a class tuple's index is still valid.
 
+## Home
+
+Home is the cockpit at the bottom of the overlay stack (`overlay_top == "home"`), so
+Trends or Prices opened from it float above and close back onto it.
+`App.home_cockpit()` builds a `views.home.Cockpit` from rollups (`all_workflows`,
+so range, harness, machine and ignore filters apply), memoized per minute.
+Values needing the deferred model scan (models, cache hit) are `None` until it
+has run, and context fill reads turn rows only for the at most three running
+sessions. [`views/home.py`](../src/opentab/tui/views/home.py) lays out the strip
+and tile grid with selectable `HomeItem` cells and colour spans, growing the chart
+and lists into spare height; the renderer paints them and keeps the drawn size, so
+key ordinals match the screen. The footer is limited to `keymap.HOME_FOOTER`. Plan meters read
+`App.visible_plans_report()` when that Plans feature is present, through
+`views.home.plan_gauges`, which takes the `opentab limits` report shape. The web
+report mirrors the cost-mode digest in JavaScript (`homeDigest`); a node test holds
+the two to the same figures.
+Opening a day or session arms `_home_return`; stepping back out to browse reopens
+Home, and a fresh drill or browse-mode switch disarms it.
+
 ## Views and Scope
 
 `App.view` has three levels:

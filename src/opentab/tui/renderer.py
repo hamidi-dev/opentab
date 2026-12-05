@@ -5,6 +5,7 @@ import contextlib
 import textwrap
 from collections import defaultdict
 from datetime import datetime
+from itertools import groupby
 from typing import TYPE_CHECKING
 
 from opentab import __version__
@@ -903,7 +904,10 @@ class Renderer:
             stdscr.refresh()
             return
         self._search_layout_cache = None
-        self.draw_header(stdscr, width)
+        if self.app.overlay_top == "home":
+            self.draw_home_header(stdscr, width)
+        else:
+            self.draw_header(stdscr, width)
 
         top = 3
         bottom = height - 2
@@ -914,6 +918,8 @@ class Renderer:
             self.draw_prices(stdscr, top, bottom, width)
         elif self.app.overlay_top == "trends":
             self.draw_trends(stdscr, top, bottom, width)
+        elif self.app.overlay_top == "home":
+            self.draw_home(stdscr, top, bottom, width)
         elif self.view == "session":
             self.draw_detail(stdscr, top, 0, avail, width)
         elif self.view == "zoom":
@@ -6969,6 +6975,74 @@ class Renderer:
         )
 
     # --- Trends overlay -------------------------------------------------------
+    def draw_home(self, stdscr: curses.window, y: int, bottom: int, width: int) -> None:
+        # The cockpit and its tiles: views.home lays them out with cell and colour
+        # spans; this paints them, highlights the selected cell and keeps it on screen.
+        # The last row says what Enter does on the selected cell.
+        hint_y = bottom - 1
+        h = max(1, bottom - y - 1)
+        self.app._home_size = (width, h)
+        layout = self.app.home_layout(width, h)
+        lines, items = layout.lines, layout.items
+        if items:
+            self.app.home_index = max(0, min(self.app.home_index, len(items) - 1))
+        sel = items[self.app.home_index] if items else None
+        scroll = 0
+        if sel is not None and sel.line >= h - 1:
+            scroll = min(sel.line - h + 2, max(0, len(lines) - h))
+        roles = {
+            "bar": curses.color_pair(6) | curses.A_BOLD,
+            "alert": curses.color_pair(2) | curses.A_BOLD,
+            "title": curses.color_pair(1) | curses.A_BOLD,
+            "dim": curses.color_pair(4),
+            "warn": curses.color_pair(3) | curses.A_BOLD,
+            "sel": curses.color_pair(7) | curses.A_BOLD,
+        }
+        if sel is not None and sel.hint:
+            self.write(stdscr, hint_y, 1, "› " + shorten(sel.hint, width - 4), curses.color_pair(4))
+        frame_chars = set("┏┓┗┛━┃+|")
+        frame = curses.color_pair(4)
+        for i, line in enumerate(lines[scroll : scroll + h]):
+            ly = y + i
+            index = scroll + i
+            # Frames grey, body copy in ink: split each line into runs of the two.
+            x = 0
+            for is_frame, run in groupby(line[:width], key=lambda ch: ch in frame_chars):
+                text = "".join(run)
+                self.write(stdscr, ly, x, text, frame if is_frame else curses.A_NORMAL)
+                x += len(text)
+            for k, item in enumerate(items):
+                if item.line == index:
+                    cell = line[item.column : item.column + item.length]
+                    self.write_rich(stdscr, ly, item.column, cell)
+                    self._add_rows_region(
+                        "homerow", ly, item.column, item.column + item.length - 1, k, 1
+                    )
+            for span in layout.spans:
+                if span.line == index:
+                    text = line[span.column : span.column + span.length]
+                    self.write(stdscr, ly, span.column, text, roles.get(span.role, 0))
+            if sel is not None and sel.line == index:
+                text = line[sel.column : sel.column + sel.length]
+                attr = curses.color_pair(6) | curses.A_BOLD | curses.A_REVERSE
+                self.write(stdscr, ly, sel.column, text, attr)
+
+    def draw_home_header(self, stdscr: curses.window, width: int) -> None:
+        # Home keeps the chrome quiet: the name, the harness and demo state, nothing else.
+        title = " OpenTab "
+        self.write(stdscr, 0, 0, title, curses.color_pair(2) | curses.A_BOLD)
+        chip = f" {self.store.source_name} "
+        self.write(stdscr, 0, len(title), chip, curses.color_pair(7) | curses.A_BOLD)
+        if self.store.demo:
+            tag = " DEMO — synthetic "
+            self.write(
+                stdscr,
+                0,
+                max(0, width - len(tag) - 1),
+                tag,
+                curses.color_pair(2) | curses.A_REVERSE | curses.A_BOLD,
+            )
+
     def draw_trends(self, stdscr: curses.window, y: int, bottom: int, width: int) -> None:
         h = bottom - y
         self.box(stdscr, y, 0, h, width, f"Trends · {self.range_label()}", active=True)

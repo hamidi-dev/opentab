@@ -9,7 +9,26 @@ Every key below can be remapped; see [Remap any key](configuration.md#remap-any-
 
 ## How the views nest
 
-OpenTab has three levels. `Enter` drills in, `Esc` steps back out.
+OpenTab opens on **Home**, a cockpit over a dashboard, in five numbered panels:
+
+- **[1] Now**: sessions active in the last 20 minutes with model, turns, cost,
+  context fill and roughly how many turns until the window is full; subscription
+  plan meters when plan data is available; today's spend against a usual day, the
+  burn per worked hour and today's cache hit rate.
+- **[2] Last 30 days**: a bar chart with a dashed usual-day line and a day cursor,
+  then the week, month and this month's pace against your usual.
+- **[3] Models** and **[4] Projects**: the spend split for the active range.
+- **[5] Worth a look**: a nearly full context, a plan about to run out, history a
+  harness is about to delete, a cache hit drop, a month on pace well above the last,
+  an unusually expensive session or day, or a model that took over this week.
+
+`j`/`k` move between cells, `1`-`5` jump to a panel, and `h`/`l` walk the chart's
+days or cross to the other tile column. The line under the tiles says what `Enter`
+opens; `Esc` from there comes back to Home. `L` resumes a session. `Esc` on Home goes
+on to the explorer below; `.` or `Home` brings Home back, and `!` chooses whether
+OpenTab starts on Home or in the explorer.
+
+The explorer has three levels. `Enter` drills in, `Esc` steps back out.
 
 ```text
 browse ──Enter──▶ zoom ──Enter──▶ session
