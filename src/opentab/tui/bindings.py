@@ -333,6 +333,8 @@ REGISTRY: tuple[Context, ...] = (
             Action("panel_6", ("6",), "jump to panel 6, counting what shows"),
             Action("panel_7", ("7",), "jump to panel 7, counting what shows"),
             Action("widgets", ("e",), "choose which panels Home shows, and their order"),
+            Action("maximize", ("+",), "maximise the selected panel to fill Home, or restore"),
+            Action("restore", ("esc",), "back to every panel from a maximised one"),
             Action("select", ("enter",), "open the view behind this cell — Esc comes back"),
             Action("launch", ("L",), "resume the selected session in its own tool"),
             Action("close", (".", "home"), "the full explorer"),

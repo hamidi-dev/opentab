@@ -620,6 +620,9 @@ class App:
         self.home_widget_menu = False
         self.home_widget_menu_index = 0
         self.home_widget_draft: list[home_views.Slot] = []
+        # The widget + maximised to fill Home, or None for the grid. Not saved: it is a
+        # look at one panel's full data, and the next launch opens on the grid.
+        self.home_zoom: str | None = None
         # TODAY lanes per session, keyed by (demo, id) -> (ended_at, times, prompts).
         # Outlives reloads, which clear the turn rows: a session is re-read only once
         # its last activity moved.
@@ -1431,13 +1434,33 @@ class App:
             "days": "/".join(
                 filter(None, (self.keymap.label("home", a) for a in ("left", "right")))
             ),
+            "maximize": self.keymap.label("home", "maximize"),
         }
         # The digest is memoized per minute; ages and working/idle read the clock now.
         cockpit = replace(self.home_cockpit(), now=datetime.now())
         # The e picker previews live: Home draws its draft until Enter keeps or Esc drops it.
         order = self.home_widget_draft if self.home_widget_menu else self.home_widget_order()
         widgets = [(slot.key, slot.size) for slot in order if slot.show]
-        return home_views.home_layout(cockpit, width, glyphs, keys, height, widgets)
+        zoom = None if self.home_widget_menu else self.home_zoom
+        return home_views.home_layout(cockpit, width, glyphs, keys, height, widgets, zoom)
+
+    def home_shown_widgets(self) -> list[str]:
+        """The widgets on Home in panel order (panel N is entry N-1), maximised or not."""
+        widgets = [(slot.key, slot.size) for slot in self.home_widget_order() if slot.show]
+        return home_views.shown_widgets(self.home_cockpit(), widgets)
+
+    def set_home_zoom(self, widget: str | None) -> None:
+        """Maximise a widget (or None: back to the grid), keeping the selected cell."""
+        before = self.home_selected()
+        was, self.home_zoom = self.home_zoom, widget
+        items = self.home_items()
+        same = (before.kind, before.key) if before is not None else None
+        match = next((i for i, it in enumerate(items) if (it.kind, it.key) == same), None)
+        if match is None:  # that cell is gone: the first one of the panel in question
+            target, shown = widget or was, self.home_shown_widgets()
+            panel = shown.index(target) + 1 if target in shown else None
+            match = next((i for i, it in enumerate(items) if it.panel == panel), 0)
+        self.home_index = match
 
     # --- Which Home widgets show, in what order (e on Home) --------------------------
 
@@ -1445,6 +1468,7 @@ class App:
         return home_views.widget_order(self.home_widgets)
 
     def open_home_widget_menu(self) -> None:
+        self.set_home_zoom(None)  # the picker previews the grid it edits
         self.home_widget_draft = list(self.home_widget_order())
         self.home_widget_menu_index = 0
         self.home_widget_menu = True
@@ -1568,6 +1592,24 @@ class App:
         else:
             self.home_index = index
 
+    def toggle_home_zoom(self) -> None:
+        """+ on Home: maximise the selected cell's panel, or go back to the grid."""
+        if self.home_zoom is not None:
+            self.set_home_zoom(None)
+            return
+        item, shown = self.home_selected(), self.home_shown_widgets()
+        if item is None or not 0 < item.panel <= len(shown):
+            self.notify("select a panel to maximise", "error")
+            return
+        self.set_home_zoom(shown[item.panel - 1])
+
+    def _home_zoom_to(self, index: int) -> None:
+        shown = self.home_shown_widgets()
+        if 0 <= index < len(shown):
+            self.set_home_zoom(shown[index])
+        else:
+            self.notify(f"no panel {index + 1} on Home", "error")
+
     def _home_hop(self, items, right: bool) -> None:
         # Left/right cross to the nearest cell in the neighbouring tile column.
         if not items:
@@ -1607,6 +1649,18 @@ class App:
                 self.home_chart_day += step  # walk the chart's day cursor
             else:
                 self._home_hop(items, act == "right")
+        elif act == "maximize":
+            self.toggle_home_zoom()
+        elif act == "restore":
+            if self.home_zoom is not None:
+                self.set_home_zoom(None)
+        elif self.home_zoom is not None and act and act.startswith("panel_"):
+            self._home_zoom_to(int(act[len("panel_") :]) - 1)  # maximised: swap the panel
+        elif self.home_zoom is not None and act in ("next_panel", "prev_panel"):
+            shown = self.home_shown_widgets()
+            if self.home_zoom in shown:
+                step = 1 if act == "next_panel" else -1
+                self._home_zoom_to((shown.index(self.home_zoom) + step) % len(shown))
         elif act and act.startswith("panel_"):
             self._home_panel(int(act[len("panel_") :]))
         elif act == "widgets":

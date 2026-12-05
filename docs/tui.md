@@ -137,6 +137,9 @@ widget's minimum a row of its own, and `_layout` numbers the panels as they show
 items carry the number the screen shows. `state.json`'s `home_widgets` keeps each
 widget's order, visibility and size (`Slot`); `widget_order` reads it (unknown entries are skipped but kept on save, new
 widgets join at the end) and the `e` picker (`menu.home`) edits a draft of it.
+`+` sets `App.home_zoom` (not saved): `home_layout(zoom=)` builds only that widget at
+full width, keeping its grid number, with `_Ctx.zoomed` lifting the list caps
+(`ZOOM_LIMIT`) and name widths, and the chart's rows taken from the screen height.
 TODAY lanes come from turn rows (`views.home.lane_points`: request times, and the
 first request of each top-level `prompt_id` as your message) and use the Worked
 column's 30-minute burst rule. Reloads clear turn rows, so `App._home_lanes` keeps

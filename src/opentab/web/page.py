@@ -386,6 +386,8 @@ tr.nested td{padding-left:46px}
 .hm-meter.stale i{background:var(--ink2);opacity:.6}
 .hm-ctx{display:flex;align-items:center;gap:4px;min-width:170px}
 .hm-bars{position:relative;display:flex;align-items:flex-end;gap:2px;height:120px;padding:2px 0}
+.hm-zoom .hm-bars{height:max(120px,calc(100vh - 330px))}
+.hm-zoom .hm-name{width:auto;flex:0 1 48ch}
 .hm-bars i{flex:1;background:var(--accent);opacity:.75;border-radius:1px 1px 0 0;cursor:pointer}
 .hm-bars i.on{opacity:1;outline:1px solid var(--ink)}
 .hm-bars u{position:absolute;left:0;right:0;border-top:1px dashed var(--ink2);pointer-events:none}
@@ -4366,7 +4368,7 @@ function renderTrends() {
 // Cost-mode figures are computed here from the payload, so `$` re-prices them in
 // place; live context, plan meters and retention come precomputed in DATA.home.
 const HOME_DATA = Object.assign({ live: {}, plans: [], retention: [], lanes: [], widgets: null }, DATA.home || {});
-const HOME = { open: false, index: 0, day: 29, retHash: null };
+const HOME = { open: false, index: 0, day: 29, retHash: null, zoom: null, shown: [] };
 const H_WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 // Home's widgets at their default sizes (views.home.WIDGETS); the payload carries the
 // shown ones as [widget, size] in the order and sizes chosen with e in the terminal app.
@@ -4605,6 +4607,10 @@ function renderHome() {
   const shown = (HOME_DATA.widgets || H_DEFAULT).filter(([k]) => known.has(k) && (k !== 'plans' || HOME_DATA.plans.length));
   const P = {};
   shown.forEach(([k], i) => { P[k] = i + 1; });
+  // + maximises one panel: it alone fills Home with every row (TUI: home_zoom).
+  HOME.shown = shown.map(([k]) => k);
+  const Z = HOME.shown.includes(HOME.zoom) ? HOME.zoom : null;
+  const all = n => (Z ? Infinity : n);
   const cells = [];
   const cell = (panel, kind, key, hint, ...kids) => {
     const entry = { panel, kind, key, hint };
@@ -4616,7 +4622,7 @@ function renderHome() {
     return el;
   };
   const tile = (n, title, ...kids) => h('section', { class: 'hm-tile', 'data-panel': n },
-    h('h4', null, h('b', null, '[' + n + ']'), ' ' + title), ...kids);
+    h('h4', null, h('b', null, '[' + n + ']'), ' ' + title + (Z ? ' · maximised · + restores' : '')), ...kids);
   // [1] NOW
   const nowRows = [];
   // Today leads NOW and is the cell Home opens on: Enter goes to the explorer.
@@ -4655,7 +4661,7 @@ function renderHome() {
     const base = parseLocal(l.base), w = byId.get(l.id);
     return w && !isNaN(base) ? { w, t: l.t.map(x => base + x), p: l.p.map(x => base + x) } : null;
   }).filter(l => l && l.t.length && l.t[l.t.length - 1] >= midnight);
-  const shownLanes = lanesAll.slice().sort((a, b) => b.t[b.t.length - 1] - a.t[a.t.length - 1]).slice(0, H_LIMITS.laneLimit)
+  const shownLanes = lanesAll.slice().sort((a, b) => b.t[b.t.length - 1] - a.t[a.t.length - 1]).slice(0, all(H_LIMITS.laneLimit))
     .sort((a, b) => a.t[0] - b.t[0]);
   const todayRows = [];
   if (!shownLanes.length) todayRows.push(h('div', { class: 'hm-dim' }, 'No sessions today.'));
@@ -4717,12 +4723,12 @@ function renderHome() {
   const split = (panel, kind, rows, label, hint) => {
     const total = rows.reduce((a, r) => a + r[1], 0), top = rows.length ? rows[0][1] : 0;
     if (!rows.length) return [h('div', { class: 'hm-dim' }, 'Nothing priced yet.')];
-    return rows.slice(0, 8).map(([key, c]) => cell(panel, kind, key, hint + ' · ' + label(key),
+    return rows.slice(0, all(8)).map(([key, c]) => cell(panel, kind, key, hint + ' · ' + label(key),
       h('span', { class: 'hm-name' }, label(key)), homeMeter(c / top), h('span', { class: 'hm-dim' }, Math.round(c / total * 100) + '%'),
       h('span', { class: 'hm-num' }, cash(c))));
   };
   // [6] WORTH A LOOK
-  const look = d.outliers.length ? d.outliers.slice(0, 6).map(o => cell(P.look, o.kind, o.key,
+  const look = d.outliers.length ? d.outliers.slice(0, all(6)).map(o => cell(P.look, o.kind, o.key,
     { session: 'Enter opens the session', day: 'Enter opens that day in the explorer', model: 'Enter opens Trends · Models',
       trends: 'Enter opens Trends · ' + o.key, note: 'Enter explains how to fix it' }[o.kind] || '',
     h('span', { class: 'hm-alert' }, '!'), h('span', null, o.text))) : [h('div', { class: 'hm-dim' }, 'Nothing unusual this week.')];
@@ -4746,19 +4752,21 @@ function renderHome() {
     today: () => tile(P.today, 'TODAY', ...todayRows),
     days: () => tile(P.days, 'LAST 30 DAYS' + (peak > 0 ? ' · peak ' + cash(peak) : ''), ...chartRows),
     models: () => tile(P.models, 'MODELS · ' + rangeLabel(), ...split(P.models, 'model', d.models, k => k.split('/').pop(), 'Enter opens Trends · Models')),
-    projects: () => tile(P.projects, 'PROJECTS · ' + rangeLabel(), ...split(P.projects, 'project', d.projects, k => projName(k), 'Enter opens Trends · Projects')),
+    projects: () => tile(P.projects, 'PROJECTS · ' + rangeLabel(), ...split(P.projects, 'project', d.projects, k => (Z ? shortPath(k) : projName(k)), 'Enter opens Trends · Projects')),
     look: () => tile(P.look, 'WORTH A LOOK', ...look),
   };
-  const panel = h('div', { class: 'hm-panel' },
+  const panel = h('div', { class: 'hm-panel' + (Z ? ' hm-zoom' : '') },
     h('div', { class: 'tr-head' }, h('h3', null, 'Home · ' + rangeLabel()),
-      h('span', { class: 'tr-note' }, 'j/k move · h/l days & columns · 1-' + shown.length + ' / tab panels · enter open · esc explorer'),
+      h('span', { class: 'tr-note' }, 'j/k move · h/l days & columns · 1-' + shown.length + ' / tab panels · + maximise · enter open · . explorer'),
       h('button', { class: 'tr-close', onclick: closeHome }, 'esc ✕')),
-    ...homeRows(shown, tiles),
+    ...(Z ? homeRows([[Z, 'full']], tiles) : homeRows(shown, tiles)),
     h('div', { id: 'home-hint', class: 'hm-hint' }));
   panel.addEventListener('click', e => e.stopPropagation());
   host.appendChild(panel);
-  cells.sort((a, b) => a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
-  HOME.cells = cells;
+  // Rows are built for every panel; only the drawn ones (all, or the maximised) count.
+  const drawn = cells.filter(c => c.el.isConnected);
+  drawn.sort((a, b) => a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+  HOME.cells = drawn;
   paintHomeCursor();
 }
 function paintHomeCursor() {
@@ -4785,9 +4793,26 @@ function homeHop(right) {
   });
   if (best) { HOME.index = best[1]; paintHomeCursor(); }
 }
+function homeZoom(widget) {
+  // Maximise a widget (null: the grid again), keeping the selected cell where it shows.
+  const cur = (HOME.cells || [])[HOME.index], was = HOME.zoom;
+  HOME.zoom = widget;
+  renderHome();
+  const cells = HOME.cells || [];
+  let i = cur ? cells.findIndex(c => c.kind === cur.kind && c.key === cur.key) : -1;
+  if (i < 0) i = Math.max(0, cells.findIndex(c => c.panel === HOME.shown.indexOf(widget || was) + 1));
+  HOME.index = i; paintHomeCursor();
+}
 function homeKey(e) {
   const cells = HOME.cells || [], cur = cells[HOME.index];
-  if (e.key === '.') closeHome();  // Home is the top: Esc stays, Enter on today goes down
+  if (e.key === '+') { if (HOME.zoom) homeZoom(null); else if (cur) homeZoom(HOME.shown[cur.panel - 1]); }
+  else if (e.key === 'Escape' && HOME.zoom) homeZoom(null);
+  else if (HOME.zoom && /^[1-9]$/.test(e.key)) { if (HOME.shown[+e.key - 1]) homeZoom(HOME.shown[+e.key - 1]); }
+  else if (HOME.zoom && e.key === 'Tab') {
+    const n = HOME.shown.length, pos = HOME.shown.indexOf(HOME.zoom);
+    homeZoom(HOME.shown[(pos + (e.shiftKey ? -1 : 1) + n) % n]);
+  }
+  else if (e.key === '.') closeHome();  // Home is the top: Esc stays, Enter on today goes down
   else if (e.key === 'j' || e.key === 'ArrowDown') { HOME.index++; paintHomeCursor(); }
   else if (e.key === 'k' || e.key === 'ArrowUp') { HOME.index--; paintHomeCursor(); }
   else if (e.key === 'h' || e.key === 'ArrowLeft' || e.key === 'l' || e.key === 'ArrowRight') {

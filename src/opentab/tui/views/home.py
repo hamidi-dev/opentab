@@ -40,6 +40,9 @@ TWO_COLUMNS_MIN = 96
 ALERT_LIMIT = 4
 PLANS_WIDTH = 40
 LANE_LIMIT = 6
+# A maximised panel (+ on Home) shows every row; the renderer scrolls past the screen.
+ZOOM_LIMIT = 10_000
+ZOOM_NAME_CAP = 48
 LANE_GAP_SECONDS = 30 * 60  # the Worked column's burst cap: a longer silence is idle
 LANE_MIN_SPAN = 3600  # the axis shows at least an hour, so a quick start still reads
 LANE_DORMANT_SECONDS = 2 * 3600  # a longer pause is a session left alone, not a wait
@@ -917,13 +920,14 @@ def _bar_rows(
     hint: str,
     limit: int = SPLIT_LIMIT,
     cash: Callable[[float], str] = money,
+    name_cap: int = 22,
 ) -> None:
     total = sum(cost for _key, _label, cost in rows)
     shown = [(k, lbl, c) for k, lbl, c in rows if c > 0][:limit]
     if total <= 0 or not shown:
         tile.add(empty, spans=[(0, len(empty), "dim")])
         return
-    name_w = max(8, min(22, tile.inner // 2 - 4))
+    name_w = max(8, min(name_cap, tile.inner // 2 - 4))
     money_w = max(9, max(len(cash(c)) for _k, _l, c in shown))
     bar_w = max(4, tile.inner - name_w - money_w - 8)
     top = shown[0][2]  # bars scale to the biggest row; the percentage stays of the total
@@ -1034,7 +1038,13 @@ def _lane_window(lanes: Sequence[Lane], now: datetime) -> tuple[float, float]:
 
 
 def _today_tile(
-    c: Cockpit, width: int, open_key: str, launch: str, cash: Callable[[float], str]
+    c: Cockpit,
+    width: int,
+    open_key: str,
+    launch: str,
+    cash: Callable[[float], str],
+    lane_limit: int = LANE_LIMIT,
+    label_cap: int = 26,
 ) -> _Tile:
     """[3] TODAY: one lane per session on a time axis, oldest start at the top."""
     tile = _Tile("TODAY", width)
@@ -1046,10 +1056,10 @@ def _today_tile(
         msg = "No sessions today."
         tile.add(msg, spans=[(0, len(msg), "dim")])
         return tile
-    shown = sorted(lanes, key=lambda x: x.times[-1], reverse=True)[:LANE_LIMIT]
+    shown = sorted(lanes, key=lambda x: x.times[-1], reverse=True)[:lane_limit]
     shown.sort(key=lambda x: x.times[0])
     start, end = _lane_window(shown, c.now)
-    label_w = max(10, min(26, tile.inner // 4))
+    label_w = max(10, min(label_cap, tile.inner // 4))
     money_w = max(len(cash(lane.session.cost)) for lane in shown)
     cells = max(10, tile.inner - label_w - money_w - 2)
     lane_x = label_w + 1
@@ -1170,6 +1180,12 @@ class _Ctx:
     glyphs: Mapping[str, str]
     chart_rows: int
     split_limit: int
+    # Maximised (+): one panel owns Home, so lists show every row and names get room.
+    zoomed: bool = False
+
+    @property
+    def name_cap(self) -> int:
+        return ZOOM_NAME_CAP if self.zoomed else 22
 
 
 def _now_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
@@ -1307,6 +1323,7 @@ def _models_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
         f"{ctx.open_key} opens Trends · Models",
         limit=_split_limit(ctx),
         cash=ctx.cash,
+        name_cap=ctx.name_cap,
     )
     return tile
 
@@ -1315,14 +1332,22 @@ def _projects_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
     tile = _Tile("PROJECTS", width, f"PROJECTS · {c.range_label}")
     _bar_rows(
         tile,
-        [(p, short_path(p, 22).rsplit("/", 1)[-1] or p, cost) for p, cost in c.projects],
+        [(p, _project_label(p, ctx.zoomed), cost) for p, cost in c.projects],
         "project",
         "No project spend.",
         f"{ctx.open_key} opens Trends · Projects",
         limit=_split_limit(ctx),
         cash=ctx.cash,
+        name_cap=ctx.name_cap,
     )
     return tile
+
+
+def _project_label(path: str, zoomed: bool) -> str:
+    # Maximised, the whole (home-shortened) path fits; in a tile, the last folder.
+    if zoomed:
+        return short_path(path, ZOOM_NAME_CAP) or path
+    return short_path(path, 22).rsplit("/", 1)[-1] or path
 
 
 def _look_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
@@ -1346,12 +1371,34 @@ def _look_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
 _BUILDERS: dict[str, Callable[[Cockpit, int, _Ctx], _Tile]] = {
     "now": _now_tile,
     "plans": lambda c, w, ctx: _plans_tile(c.plans, w, ctx.open_key, c.plan_notes, ctx.glyphs),
-    "today": lambda c, w, ctx: _today_tile(c, w, ctx.open_key, ctx.launch, ctx.cash),
+    "today": lambda c, w, ctx: _today_tile(
+        c,
+        w,
+        ctx.open_key,
+        ctx.launch,
+        ctx.cash,
+        ZOOM_LIMIT if ctx.zoomed else LANE_LIMIT,
+        ZOOM_NAME_CAP if ctx.zoomed else 26,
+    ),
     "days": _days_tile,
     "models": _models_tile,
     "projects": _projects_tile,
     "look": _look_tile,
 }
+
+
+def _shown(c: Cockpit, widgets: Sequence[tuple[str, str]] | None) -> list[tuple[str, str]]:
+    """The (widget, size) panels Home draws, in panel-number order."""
+    chosen = widgets if widgets is not None else [(w.key, w.size) for w in WIDGETS]
+    shown = [(k, size) for k, size in chosen if k in WIDGET_BY_KEY]
+    shown = [(PINNED_WIDGET, "full")] + [(k, z) for k, z in shown if k != PINNED_WIDGET]
+    # No plan data, no PLANS panel (and no gap in the numbering).
+    return [(k, z) for k, z in shown if k != "plans" or c.plans or c.plan_notes]
+
+
+def shown_widgets(c: Cockpit, widgets: Sequence[tuple[str, str]] | None = None) -> list[str]:
+    """The widgets Home shows, in order: panel N is entry N-1."""
+    return [k for k, _z in _shown(c, widgets)]
 
 
 def home_layout(
@@ -1361,12 +1408,23 @@ def home_layout(
     keys: Mapping[str, str] | None = None,
     height: int | None = None,
     widgets: Sequence[tuple[str, str]] | None = None,
+    zoom: str | None = None,
 ) -> HomeLayout:
     """Lay out the cockpit; with a height, the chart and lists grow to fill it.
 
     `widgets` is the (widget, size) panels to show, in order (default: WIDGETS).
+    `zoom` maximises one of them: it alone fills Home, at full width, its chart as
+    tall as the screen and its lists uncapped (the renderer scrolls them). A widget
+    that is not showing leaves the grid as it is.
     """
     keys = keys or {}
+    if zoom is not None and zoom in shown_widgets(cockpit, widgets):
+        args = (cockpit, width, glyphs, keys)
+        layout = _layout(*args, CHART_ROWS, ZOOM_LIMIT, widgets, zoom)
+        if zoom != "days" or height is None or len(layout.lines) >= height:
+            return layout
+        rows = CHART_ROWS + height - len(layout.lines)
+        return _layout(*args, rows, ZOOM_LIMIT, widgets, zoom)
     layout = _layout(cockpit, width, glyphs, keys, CHART_ROWS, SPLIT_LIMIT, widgets)
     if height is None or len(layout.lines) >= height:
         return layout
@@ -1386,6 +1444,7 @@ def _layout(
     chart_rows: int,
     split_limit: int,
     widgets: Sequence[tuple[str, str]] | None = None,
+    zoom: str | None = None,
 ) -> HomeLayout:
     width = max(60, width)
     c = cockpit
@@ -1415,12 +1474,20 @@ def _layout(
                 Box(tile.panel, base, base + height - 1, x0, x0 + tile.width - 1, tile.key)
             )
 
-    ctx = _Ctx(keys, open_key, keys.get("launch", ""), cash, glyphs, chart_rows, split_limit)
-    chosen = widgets if widgets is not None else [(w.key, w.size) for w in WIDGETS]
-    shown = [(k, size) for k, size in chosen if k in WIDGET_BY_KEY]
-    shown = [(PINNED_WIDGET, "full")] + [(k, z) for k, z in shown if k != PINNED_WIDGET]
-    # No plan data, no PLANS panel (and no gap in the numbering).
-    shown = [(k, z) for k, z in shown if k != "plans" or c.plans or c.plan_notes]
+    zoomed = zoom is not None
+    ctx = _Ctx(
+        keys, open_key, keys.get("launch", ""), cash, glyphs, chart_rows, split_limit, zoomed
+    )
+    shown = _shown(c, widgets)
+    if zoomed:
+        # The maximised panel keeps the number it has in the grid.
+        panel = [k for k, _z in shown].index(zoom) + 1
+        tile = _BUILDERS[zoom](c, width, ctx)
+        tile.panel, tile.key = panel, zoom
+        restore = keys.get("maximize", "")
+        tile.heading += f" · maximised · {restore} restores" if restore else " · maximised"
+        place([tile], [0])
+        return HomeLayout(tuple(lines), tuple(items), tuple(spans), tuple(boxes))
     panel = 0
     for row in pack_rows(shown, width):
         tiles = []

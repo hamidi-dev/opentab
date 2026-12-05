@@ -1199,7 +1199,20 @@ KEYS: tuple[Key, ...] = (
         summary="choose which panels Home shows, and their order",
         section="here",
         when=in_home,
-        chip="panels",
+        chip="layout",
+    ),
+    Key(
+        id="home-max",
+        ctx="home",
+        actions=("maximize", "restore"),
+        summary=lambda app: "back to every panel (Esc too)"
+        if app.home_zoom is not None
+        else "maximise the selected panel: every row, the whole screen",
+        section="here",
+        when=in_home,
+        chip=lambda app: "restore" if app.home_zoom is not None else "expand",
+        chip_actions=("maximize",),
+        active=lambda app: app.home_zoom is not None,
     ),
     Key(
         id="home-launch",
@@ -1849,6 +1862,8 @@ HOME_FOOTER = (
     "home-enter",
     "home-move",
     "home-panels",
+    "home-max",
+    "home-widgets",
     "home-launch",
     "trends",
     "prices",
