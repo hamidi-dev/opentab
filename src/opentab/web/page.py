@@ -383,6 +383,16 @@ body.on-home #app,body.on-home #foot{display:none}
 .hm-heat i{display:block;border-radius:2px}
 .hm-label{flex:none;width:118px;overflow:hidden;text-overflow:ellipsis}
 .hm-avg-head{align-items:baseline}
+.hm-month{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin:2px 6px 8px}
+.hm-month .hd{font-size:10.5px;color:var(--ink2);text-align:center}
+.hm-month i{display:flex;flex-direction:column;align-items:center;justify-content:center;font-style:normal;min-height:26px;border-radius:4px;background:var(--panel2);color:var(--ink);cursor:pointer}
+.hm-month.wide i{min-height:40px}
+.hm-month i b{font-size:12px;font-weight:600}
+.hm-month i small{font-size:10px;opacity:.85}
+.hm-month i.pad{visibility:hidden}
+.hm-month i.future{background:none;color:var(--ink2);opacity:.45;cursor:default}
+.hm-month i.idle{color:var(--ink2)}
+.hm-month i.today{box-shadow:0 0 0 2px var(--accent)}
 .hm-avg-big{font-size:24px;font-weight:700;color:var(--accent);font-variant-numeric:tabular-nums}
 .hm-avg-days{display:flex;align-items:flex-end;gap:10px;padding:4px 6px 10px;font-size:11.5px}
 .hm-avg-spark{display:flex;align-items:flex-end;gap:2px;height:30px;flex:1;min-width:0}
@@ -4412,7 +4422,7 @@ const H_WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 // shown ones as [widget, size] in the order and sizes chosen with e in the terminal app.
 const H_DEFAULT = [['now', 'full'], ['plans', 'side'], ['today', 'full'], ['days', '2/3'], ['models', '1/3'], ['projects', '1/3'], ['look', '2/3']];
 const H_SIZES = { full: 6, '2/3': 4, '1/2': 3, '1/3': 2 };
-const H_EXTRA = ['machines', 'calendar', 'harnesses', 'tokens', 'averages', 'rhythm'];  // off by default
+const H_EXTRA = ['machines', 'calendar', 'month', 'harnesses', 'tokens', 'averages', 'rhythm'];  // off by default
 const H_FIXED = { calendarWeeks: 53, averageDays: 30, rhythmDays: 84, heatLevels: 4 };
 const H_LIMITS = { laneLimit: 6, laneGap: 1800, laneDormant: 7200, laneMinSpan: 3600, liveMinutes: 20, sessionRatio: 3, sessionMinCost: 1, baselineMin: 0.25, minHistory: 5,
   ratioCap: 20, dayRatio: 2.5, shareJump: 0.25, modelMinCost: 1, paceRatio: 1.3 };
@@ -4544,7 +4554,7 @@ function homeDigest(ws, now) {
   const todays = ws.filter(w => (w.date || '').slice(0, 10) === today);
   const worked = todays.reduce((a, w) => a + (w.dur || 0), 0);
   return Object.assign(win, {
-    today_: today, live, last: newest[0] || null, pace, daily, costOf,
+    today_: today, live, last: newest[0] || null, pace, lastMonth, daily, costOf,
     burn: worked >= 60 ? todays.reduce((a, w) => a + costOf(w), 0) / (worked / 3600) : null,
     cacheHit: cacheToday.hit,
     est, cash,
@@ -4949,6 +4959,38 @@ function renderHome() {
       grid,
       typical > 0 && mean >= 2 * typical ? h('div', { class: 'hm-dim hm-avg-note' }, 'mean is ' + Math.round(mean / typical) + '× typical: a few big sessions') : null];
   };
+  // MONTH (TUI: _month_tile): this month Monday first, each past day a heat cell that
+  // opens it, then the month's pace against last month.
+  const monthRows = () => {
+    const today = d.today_, month = today.slice(0, 7), n = daysInMonth(month);
+    const lead = (new Date(month + '-01T12:00:00').getDay() + 6) % 7;
+    const vals = Array.from({ length: n }, (_, i) => {
+      const iso = month + '-' + String(i + 1).padStart(2, '0');
+      return iso > today ? null : d.daily.get(iso) || 0;
+    });
+    const peak = Math.max(0, ...vals.filter(v => v != null));
+    const wide = (shown.find(([k]) => k === 'month') || [])[1] !== '1/3' || Z === 'month';
+    const grid = h('div', { class: 'hm-month' + (wide ? ' wide' : '') },
+      H_WEEKDAYS.map(w => h('span', { class: 'hd' }, w.slice(0, 2))),
+      Array.from({ length: lead }, () => h('i', { class: 'pad' })),
+      vals.map((v, i) => {
+        const iso = month + '-' + String(i + 1).padStart(2, '0');
+        if (v == null) return h('i', { class: 'future' }, h('b', null, String(i + 1)));
+        const fill = v > 0 ? homeHeatFill(v, peak) : null;
+        const el = h('i', { class: (v > 0 ? '' : 'idle') + (iso === today ? ' today' : ''),
+          style: fill ? 'background:' + fill + ';color:' + inkOn(fill) : null },
+          h('b', null, String(i + 1)), wide && v > 0 ? h('small', null, (d.est ? '~$' : '$') + homeCompact(v)) : null);
+        bindTip(el, homeWeekday(iso) + ' ' + iso + '\n' + cash(v));
+        el.onclick = e => { e.stopPropagation(); homeGo({ kind: 'day', key: iso }); };
+        return el;
+      }));
+    const prev = MN[(+month.slice(5) + 10) % 12], last = d.lastMonth || 0, total = vals.reduce((a, v) => a + (v || 0), 0);
+    const pace = d.pace != null
+      ? 'pace ' + cash(d.pace) + ' · ' + prev + ' ' + cash(last) + (last > 0 ? ' ' + homeVersus(d.pace, last).replace(' usual', '') : '')
+      : 'so far ' + cash(total) + ' · ' + prev + ' ' + cash(last);
+    return [total, [grid, cell(P.month, 'trends', 'Monthly', 'Enter opens Trends · Monthly', h('span', null, pace))]];
+  };
+  const [monthTotal, monthBody] = P.month ? monthRows() : [0, []];
   const rhythmRows = () => {
     const grid = homeRhythm(W, costOf, d.today_);
     const cols = Array.from({ length: 24 }, (_, hr) => [hr % 6 ? '' : String(hr).padStart(2, '0'), grid.map(row => row[hr]), null]);
@@ -4993,6 +5035,7 @@ function renderHome() {
         row.classList.add('hm-machine');
         return row;
       }) : [h('div', { class: 'hm-dim' }, 'No machine history.')])),
+    month: () => tile(P.month, 'MONTH · ' + MN[+d.today_.slice(5, 7) - 1] + ' ' + d.today_.slice(0, 4) + (monthTotal > 0 ? ' · ' + cash(monthTotal) : ''), ...monthBody),
     calendar: () => tile(P.calendar, 'CALENDAR · ' + H_FIXED.calendarWeeks + ' weeks' + (calTotal > 0 ? ' · ' + cash(calTotal) : ''), ...calendarRows),
     harnesses: () => tile(P.harnesses, 'HARNESSES · ' + rangeLabel(), ...harnessRows()),
     tokens: () => tile(P.tokens, 'TOKENS', ...(Object.keys(DATA.models || {}).length || !W.length ? tokenRows() : [h('div', { class: 'hm-dim' }, 'No token detail.')])),

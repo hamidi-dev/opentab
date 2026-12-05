@@ -620,6 +620,7 @@ class App:
         self.home_index = 0
         self.home_chart_day = home_views.CHART_DAYS - 1  # the chart cursor starts on today
         self.home_cal_back = 0  # the calendar cursor, in days before today
+        self.home_month_day = 0  # the MONTH cursor, a day of this month; 0 is today
         # The grid stepped into with Enter on its cursor line, "calendar" or "chart":
         # there the arrows move its cursor; elsewhere h/l always hop between panels.
         self.home_focus = ""
@@ -1370,6 +1371,7 @@ class App:
                 calendar_back=self.home_cal_back,
                 focus=self.home_focus,
                 calendar_levels=self.cal_levels,
+                month_day=self.home_month_day,
             )
         r = self.renderer
         combined = len({w.source for w in workflows}) > 1
@@ -1460,6 +1462,8 @@ class App:
             calendar_back=self.home_cal_back,
             focus=self.home_focus,
             calendar_levels=self.cal_levels,
+            month_day=self.home_month_day,
+            last_month=last_month,
             estimated=estimated,
             scope="" if combined else self.store.source_name,
             lanes=self._home_today_lanes(sessions, now),
@@ -1630,7 +1634,7 @@ class App:
                 self.select_date(item.key)
         elif item.kind in self._HOME_GRIDS and self.home_focus != self._HOME_GRIDS[item.kind]:
             self.home_focus = self._HOME_GRIDS[item.kind]  # step in; Enter there opens the day
-        elif item.kind in ("day", "chartday", "calday"):
+        elif item.kind in ("day", "chartday", "calday", "monthday"):
             self.home_focus = ""
             if self.drill_into_date(item.key):
                 self._home_return = True
@@ -1713,7 +1717,8 @@ class App:
         if side:
             self.home_index = min(side)[1]
 
-    _HOME_GRIDS = {"calday": "calendar", "chartday": "chart"}  # cursor line -> its grid
+    # cursor line -> its grid
+    _HOME_GRIDS = {"calday": "calendar", "chartday": "chart", "monthday": "month"}
 
     def _home_grid_key(self, act: str | None) -> bool:
         """Inside a grid: the calendar moves by week (left/right) and day (up/down), the
@@ -1733,6 +1738,13 @@ class App:
                 if act == "shades_less"
                 else min(HEAT_MAX_LEVELS, self.cal_levels + 1)
             )
+            return True
+        if self.home_focus == "month" and act in ("left", "right", "up", "down"):
+            # A day left/right, a week up/down, within the days of this month so far.
+            today = datetime.now().day
+            day = self.home_month_day if 1 <= self.home_month_day <= today else today
+            step = {"left": -1, "right": 1, "up": -7, "down": 7}[act]
+            self.home_month_day = max(1, min(day + step, today))
             return True
         if self.home_focus == "chart" and act in ("left", "right"):
             step = 1 if act == "right" else -1
@@ -1847,20 +1859,26 @@ class App:
             self.home_index = max(0, min(self.home_index + (1 if down else -1), max(0, n - 1)))
             return True
         target = self.renderer.hit(my, mx) if (click or double) else None
-        if click or double:
-            self.home_focus = "calendar" if target and target[0] == "homepick" else ""
+        if (click or double) and not (target and target[0] == "homepick"):
+            self.home_focus = ""  # a click anywhere but a grid cell leaves the grid
         if target and target[0] == "homerow":
             self.home_index = max(0, min(target[1], max(0, n - 1)))
             if double:
                 self.open_home_item()
         elif target and target[0] == "homepick":
-            # A calendar cell: move the calendar's cursor there and select its line.
+            # A grid cell (a calendar or MONTH day): move that grid's cursor there,
+            # step into it and select its cursor line.
             picks = self.renderer.home_picks
             if 0 <= target[1] < len(picks):
-                self.home_cal_back = picks[target[1]].value
+                pick = picks[target[1]]
+                if pick.kind == "monthday":
+                    self.home_month_day = pick.value
+                else:
+                    self.home_cal_back = pick.value
+                self.home_focus = self._HOME_GRIDS[pick.kind]
                 items = self.home_items()
                 self.home_index = next(
-                    (i for i, it in enumerate(items) if it.kind == "calday"), self.home_index
+                    (i for i, it in enumerate(items) if it.kind == pick.kind), self.home_index
                 )
                 if double:
                     self.open_home_item()

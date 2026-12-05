@@ -40,10 +40,10 @@ it (each row also has buttons). Keeping saves it to `state.json`, so the termina
 opens with it too; nothing else in that file changes. A saved HTML file, demo and
 `--no-state` show the layout read-only.
 
-The other opt-in panels (Calendar, Harnesses, Tokens, Averages, Rhythm) are computed in
+The other opt-in panels (Calendar, Month, Harnesses, Tokens, Averages, Rhythm) are computed in
 the page from the sessions and model rows it already carries, so `$` re-prices them
-too. A calendar or rhythm cell shows its value on hover, and a click on a calendar day
-opens it in the explorer.
+too. A calendar, month or rhythm cell shows its value on hover, and a click on a calendar
+or month day opens it in the explorer.
 
 ## Served live
 

@@ -66,6 +66,10 @@ look at fixed windows ending today, whatever the date range:
   (the same setting as Trends · Calendar), `Enter` opens the day in the explorer and
   `Esc` steps back out. Outside the grid, `+` maximises as on every panel. A click on a cell steps in at that day; a
   double-click opens it. The lines below open Trends · Calendar and the busiest day.
+- **Month** (⅓ width): this month Monday first, each past day a heat square beside
+  its date (and its rounded spend once the panel is half width or wider), then this
+  month's pace against last month. `Enter` on its day line steps in: `h`/`l` move a
+  day, `j`/`k` a week, `Enter` opens the day; a click on a date steps in there.
 - **Harnesses** (⅓ width): the spend split by harness for the active range. `Enter`
   opens that harness's sessions in Trends · Harnesses. With one harness in scope it
   says so instead.

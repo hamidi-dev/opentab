@@ -134,6 +134,7 @@ WIDGETS = (
         62,
         False,
     ),
+    Widget("month", "MONTH", LISTS, "1/3", "Month: this month's days and pace", 30, False),
     Widget("harnesses", "HARNESSES", LISTS, "1/3", "Harnesses: spend by harness", 38, False),
     Widget(
         "tokens",
@@ -418,6 +419,8 @@ class Cockpit:
     machines: tuple[HomeMachine, ...] = ()
     calendar: tuple[float, ...] = ()  # daily spend from a Monday CALENDAR_WEEKS back to today
     calendar_back: int = 0  # the calendar cursor, in days before today
+    month_day: int = 0  # the MONTH cursor, a day of this month; 0 is today
+    last_month: float = 0.0  # last calendar month's spend, for the MONTH pace line
     calendar_levels: int = HEAT_LEVELS  # shades in the calendar, shared with Trends · Calendar
     focus: str = ""  # the grid stepped into with Enter ("calendar", "chart"): arrows move it
     harnesses: tuple[tuple[str, float], ...] = ()
@@ -1787,6 +1790,101 @@ def _calendar_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
     return tile
 
 
+def _month_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
+    """This month as a Monday-first grid: a heat square and the date for each day.
+
+    The date stays in ink (a dark heat shade would hide it); the square carries the
+    spend. Enter steps into the grid as in CALENDAR; a wide tile adds each day's spend.
+    """
+    today = c.now.date()
+    first = today.replace(day=1)
+    days_in = calendar.monthrange(today.year, today.month)[1]
+    # The year calendar starts on a Monday CALENDAR_WEEKS back and ends today.
+    start = today - timedelta(days=len(c.calendar) - 1)
+
+    def spend(day: int) -> float | None:
+        at = (first.replace(day=day) - start).days
+        return c.calendar[at] if 0 <= at < len(c.calendar) and day <= today.day else None
+
+    values = {d: spend(d) for d in range(1, days_in + 1)}
+    total = sum(v for v in values.values() if v)
+    peak = max((v for v in values.values() if v), default=0.0)
+    tile = _Tile("MONTH", width, f"MONTH · {MONTHS[today.month - 1]} {today.year}")
+    if total > 0:
+        tile.heading += f" · {ctx.cash(total)}"
+    cell_w = max(4, min(14, tile.inner // 7))  # wider tiles spread the week out
+    wide = cell_w >= 8  # room for each day's rounded spend after its date
+    ramp = ctx.glyphs.get("heat", HEAVY_GLYPHS["heat"])
+    cursor = c.month_day if 1 <= c.month_day <= today.day else today.day
+    inside = c.focus == "month"
+    head = "".join(f"{name[:2]:>3}" + " " * (cell_w - 3) for name in WEEKDAYS).rstrip()
+    tile.add(head, spans=[(0, len(head), "dim")])
+    offset = first.weekday()
+    for week in range(-(-(offset + days_in) // 7)):
+        text, spans, line = "", [], len(tile.rows)
+        for col in range(7):
+            day = week * 7 + col - offset + 1
+            x = col * cell_w
+            if not 1 <= day <= days_in:
+                text += " " * cell_w
+                continue
+            v = values[day]
+            future = v is None
+            square = " " if future else ramp[-1] if v > 0 else ramp[0]
+            level = heat_level(v, peak, HEAT_LEVELS) if v else 0
+            cell = f"{square}{day:>2}"
+            amount = f"{'~' if c.estimated else ''}${compact_money(v, cell_w - 7)}" if v else ""
+            if len(cell) + 1 + len(amount) >= cell_w:
+                amount = ""  # it would touch the next day's square
+            if wide and amount:
+                cell += " " + amount
+            text += pad(cell, cell_w)
+            if not future:
+                spans.append((x, 1, f"heat{level}" if level else "dim"))
+            role = (
+                "pick"
+                if day == cursor and inside
+                else "sel"
+                if day == cursor
+                else "dim"
+                if future
+                else ""
+            )
+            if role:
+                spans.append((x + 1, 2, role))
+            if wide and amount:
+                spans.append((x + 4, len(amount), "dim"))
+            if not future:
+                tile.picks.append((line, x + 1, "monthday", day))
+        tile.add(text.rstrip(), spans=spans)
+    picked = first.replace(day=cursor)
+    label = f"▸ {WEEKDAYS[picked.weekday()]} {picked:%m-%d}"
+    open_key = ctx.open_key
+    if inside:
+        moves = " · ".join(
+            f"{k} {what}"
+            for k, what in ((ctx.keys.get("days", ""), "days"), (ctx.keys.get("rows", ""), "weeks"))
+            if k
+        )
+        hint = f"{moves} · {open_key} opens {picked.isoformat()} · {ctx.keys.get('back', 'Esc')} leaves the month"
+    else:
+        hint = f"{open_key} steps into the month to pick a day"
+    tile.add(
+        f"{label}  {ctx.cash(values[cursor] or 0.0)}",
+        ("monthday", picked.isoformat(), hint),
+        [(0, len(label), "sel")],
+    )
+    before = MONTHS[(today.month - 2) % 12]
+    if c.pace is not None:
+        text = f"pace {ctx.cash(c.pace)} · {before} {ctx.cash(c.last_month)}"
+        if c.last_month > 0:
+            text += f" {_versus(c.pace, c.last_month).replace(' usual', '')}"
+    else:
+        text = f"so far {ctx.cash(total)} · {before} {ctx.cash(c.last_month)}"
+    tile.add(text, ("trends", "Monthly", f"{open_key} opens Trends · Monthly"))
+    return tile
+
+
 def _harnesses_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
     tile = _Tile("HARNESSES", width, f"HARNESSES · {c.range_label}")
     if c.scope:
@@ -1969,6 +2067,7 @@ _BUILDERS: dict[str, Callable[[Cockpit, int, _Ctx], _Tile]] = {
     "look": _look_tile,
     "machines": _machines_tile,
     "calendar": _calendar_tile,
+    "month": lambda c, w, ctx: _month_tile(c, w, ctx),
     "harnesses": _harnesses_tile,
     "tokens": _tokens_tile,
     "averages": _averages_tile,
