@@ -120,8 +120,12 @@ key ordinals match the screen. The footer is limited to `keymap.HOME_FOOTER`. Pl
 `stores.codex.latest_codex_rate_limits` supplies the newest ChatGPT meters from the
 tails of the most recent Codex rollouts (numbers only, re-read every 30 seconds);
 Claude meters come from `persistence.plan_readings`, which only reads the newest
-line OpenTab already stored under the state directory's `limits/` (no network, no
-credentials). Demo shows `views.home.demo_plans_report` instead. The web
+line OpenTab stored under the state directory's `limits/`. The opt-in writer is
+`api.claude_usage.refresh`, which `App.refresh_claude_usage` runs on a daemon thread
+(on opening Home, from `_home_tick` once `claude_usage.due` allows, and on `r`);
+`_claude_job_poll` picks up the result on an idle wake. The choice lives in
+`state.json` (`claude_usage_api`, `claude_usage_ask_after`) and only
+`state.update_claude_usage` writes it, never the exit-time save. Demo shows `views.home.demo_plans_report` instead. The web
 report mirrors the cost-mode digest in JavaScript (`homeDigest`); a node test holds
 the two to the same figures.
 Opening a day or session arms `_home_return`; stepping back out to browse reopens

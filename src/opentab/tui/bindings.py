@@ -343,7 +343,8 @@ REGISTRY: tuple[Context, ...] = (
             Action("trends", ("T",), "trends, floating above"),
             Action("prices", ("P",), "the price table, floating above"),
             Action("range", ("R",), "set the date range"),
-            Action("reload", ("r",), "reload the data"),
+            Action("reload", ("r",), "reload the data, and Claude's limits when they are on"),
+            Action("claude_usage", ("a",), "turn Claude's live limits on (asks first) or off"),
             Action("api_prices", ("$",), "price subscription usage at API list rates"),
             Action("help", ("?",), "the cheat sheet, floating above"),
             Action("conversation_search", ("ctrl-f",), "search retained conversation text"),
@@ -746,6 +747,16 @@ REGISTRY: tuple[Context, ...] = (
             Action("open", ("o",), "open the repository and stop asking"),
             Action("remind", ("r", "esc"), "remind me in 30 days"),
             Action("dismiss", ("d",), "dismiss permanently"),
+        ),
+    ),
+    Context(
+        "prompt.claude-usage",
+        "Home's one-time 'show Claude's limits?' prompt (other keys are swallowed).",
+        None,
+        (
+            Action("accept", ("y", "Y", "enter"), "turn on and read now"),
+            Action("later", ("l", "esc"), "remind me in a week"),
+            Action("decline", ("n", "N"), "no thanks — a on Home turns it on later"),
         ),
     ),
     Context(

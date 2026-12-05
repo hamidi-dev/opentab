@@ -1209,6 +1209,16 @@ KEYS: tuple[Key, ...] = (
         when=in_home,
     ),
     Key(
+        id="home-claude",
+        ctx="home",
+        actions=("claude_usage",),
+        summary=lambda app: "stop reading Claude's limits"
+        if app.claude_usage_on()
+        else "show Claude's limits (asks first)",
+        section="here",
+        when=in_home,
+    ),
+    Key(
         id="home-start",
         ctx="home",
         actions=("toggle_start",),

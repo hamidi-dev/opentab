@@ -110,11 +110,25 @@ request is local; OpenTab never checks whether you starred it.
 | Resume a remote session | That machine over SSH |
 | Open a remote turn, or request its content via the CLI or MCP | That machine over SSH, for that turn only ([Remote turns](machines.md#read-a-remote-turn)) |
 | Open a GitHub link (What's New, `o` on the star request) | Your browser opens github.com |
+| Say yes to Home's "Show Claude's limits?" (or `a` on Home) | `api.anthropic.com/api/oauth/usage`, with Claude Code's login, on opening Home, every 5 minutes while it is open, and on `r` ([Claude's limits](#claudes-limits)) |
 | `opentab web` | Starts a local server. `--bind` beyond localhost exposes it to other machines |
 | `opentab mcp` | No listener; talks to the MCP client over stdin/stdout. What the client sends on is up to it |
 
 Browsing cached summaries never connects. Remote turn reads work only for saved SSH
 connections, not URL entries or imported files.
+
+### Claude's limits
+
+The one place OpenTab uses a credential, and only after you say yes. OpenTab asks a
+Claude subscriber once, on Home; "Remind me later" asks again in a week, and `a` on Home turns
+it on or off at any time. When on, OpenTab reads Claude Code's own login token at call
+time (`~/.claude/.credentials.json`, or the macOS Keychain entry Claude Code keeps),
+sends it to Anthropic and nowhere else, and keeps only the 5-hour and weekly
+percentages, their reset times and the plan tier, in `limits/claude-api.jsonl` under
+the state directory. The token is never stored, logged, exported or refreshed: an
+expired login asks you to use Claude Code once. The endpoint is the one Claude Code's
+`/usage` screen reads; it is undocumented and may change. Demo and `--no-state` never
+call it.
 
 ## External programs
 
