@@ -16,16 +16,17 @@ the tier are kept.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
 from typing import Callable
 
 from opentab.api import _http
 from opentab.persistence import plan_readings
+from opentab.presentation.formatting import iso_to_epoch
 
 USAGE_URL = "https://cli-chat-proxy.grok.com/v1/billing?format=credits"
 MIN_INTERVAL = 300
@@ -35,10 +36,12 @@ PROVIDER = "grok"
 VENDOR = "Grok"
 AUTH_FILE = "auth.json"
 ISSUER = "https://auth.x.ai"  # auth.json keys read "<issuer>::<client id>"
-LOG_MARK = '"billing: fetched credits config"'
+LOG_MSG = "billing: fetched credits config"
+LOG_MARK = f'"{LOG_MSG}"'  # a cheap substring test before parsing; msg is still checked
 # currentPeriod.type -> the PLANS window; a period it does not name has no meter.
 PERIODS = {"USAGE_PERIOD_TYPE_WEEKLY": "7d", "USAGE_PERIOD_TYPE_MONTHLY": "month"}
 
+# path -> ((size, mtime_ns), newest reading in it); only files read successfully.
 _log_cache: dict[str, tuple[tuple, dict | None]] = {}
 
 
@@ -54,20 +57,17 @@ def grok_home(grok_dir: str | None = None) -> str:
     return default_grok_dir()
 
 
+def _finite(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) else None
+
+
 def _epoch(value: object) -> float | None:
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    if not isinstance(value, str) or not value:
-        return None
-    try:
-        when = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if when.tzinfo is None:
-        when = when.replace(tzinfo=timezone.utc)
-    return when.timestamp()
+    # The repo's one ISO parser: it takes any fraction length on every Python we support.
+    if isinstance(value, str):
+        return _finite(iso_to_epoch(value))
+    return _finite(value)
 
 
 def tier_key(name: object) -> str:
@@ -91,8 +91,8 @@ def billing_limits(config: object) -> dict[str, list]:
     window = PERIODS.get(str(period.get("type") or ""))
     if window is None:
         return {}
-    pct = config.get("creditUsagePercent", 0.0)
-    if isinstance(pct, bool) or not isinstance(pct, (int, float)):
+    pct = _finite(config.get("creditUsagePercent", 0.0))
+    if pct is None:
         return {}
     end = _epoch(period.get("end") or config.get("billingPeriodEnd"))
     return {window: [round(max(0.0, float(pct)), 2), end]}
@@ -118,12 +118,16 @@ def _log_files(home: str) -> list[str]:
     )
 
 
+class _Unreadable(Exception):
+    """The file could not be read now: try it again next time, never cache it."""
+
+
 def _newest_in(path: str) -> dict | None:
     newest: dict | None = None
     try:
         fh = open(path, encoding="utf-8", errors="replace")
     except OSError:
-        return None
+        raise _Unreadable from None
     with fh:
         for line in fh:
             if LOG_MARK not in line:
@@ -132,7 +136,9 @@ def _newest_in(path: str) -> dict | None:
                 record = json.loads(line)
             except ValueError:
                 continue
-            ctx = record.get("ctx") if isinstance(record, dict) else None
+            if not isinstance(record, dict) or record.get("msg") != LOG_MSG:
+                continue  # the marker inside another record's text is not a reading
+            ctx = record.get("ctx")
             seen = _epoch(record.get("ts")) if isinstance(ctx, dict) else None
             if seen is None:
                 continue
@@ -157,7 +163,13 @@ def latest_logged_reading(grok_dir: str | None = None) -> dict | None:
     Each log file is re-read only when its size or mtime changed.
     """
     best: dict | None = None
-    for path in _log_files(grok_home(grok_dir)):
+    home = grok_home(grok_dir)
+    files = _log_files(home)
+    # Rotated-away files leave the cache; another home's entries stay for its own reads.
+    for gone in [p for p in _log_cache if os.path.dirname(os.path.dirname(p)) == home]:
+        if gone not in files:
+            del _log_cache[gone]
+    for path in files:
         try:
             st = os.stat(path)
         except OSError:
@@ -165,7 +177,10 @@ def latest_logged_reading(grok_dir: str | None = None) -> dict | None:
         stamp = (st.st_size, st.st_mtime_ns)
         cached = _log_cache.get(path)
         if cached is None or cached[0] != stamp:
-            cached = (stamp, _newest_in(path))
+            try:
+                cached = (stamp, _newest_in(path))
+            except _Unreadable:
+                continue
             _log_cache[path] = cached
         found = cached[1]
         if found is not None and (best is None or found["observed_at"] > best["observed_at"]):
@@ -234,8 +249,14 @@ def fetch(token: str, opener: Callable = _http.urlopen) -> dict:
 
 
 def readings(payload: dict) -> tuple[dict[str, list], str]:
-    """(``{"7d": [used_pct, resets_at]}``, tier slug) from the endpoint's answer."""
+    """(``{"7d": [used_pct, resets_at]}``, tier slug) from the endpoint's answer.
+
+    An answer without a credits config is not a reading: the endpoint is undocumented,
+    and a changed shape must fail loudly rather than store an empty "no meter".
+    """
     config, tier = _response_parts(payload)
+    if not isinstance(config, dict):
+        raise UsageError("usage endpoint returned an unexpected shape")
     return billing_limits(config), tier_key(tier)
 
 
@@ -248,15 +269,20 @@ def due(now: float | None = None, *, manual: bool = False, root: str | None = No
 def refresh(
     now: float | None = None,
     *,
-    token_reader: Callable[[], str] = read_token,
+    token_reader: Callable[[], str] | None = None,
     fetcher: Callable[[str], dict] = fetch,
     root: str | None = None,
     allowed: Callable[[], bool] = lambda: True,
+    grok_dir: str | None = None,
 ) -> str | None:
-    """Fetch and keep one reading; returns an error message, or None."""
+    """Fetch and keep one reading; returns an error message, or None.
+
+    ``grok_dir`` is the Grok home whose sign-in was offered and accepted (--grok-dir);
+    the token comes from there and from nowhere else.
+    """
     now = time.time() if now is None else now
     try:
-        token = token_reader()
+        token = token_reader() if token_reader else read_token(now, grok_dir)
         if not allowed():
             return None
         values, tier = readings(fetcher(token))

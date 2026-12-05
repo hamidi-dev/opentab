@@ -17,7 +17,6 @@ session's turn rows arrive as None and render as a dash until they are known.
 from __future__ import annotations
 
 import calendar
-import textwrap
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -136,7 +135,9 @@ WIDGETS = (
     Widget("models", "MODELS", COMPACT, "1/3", "Models: spend by model", 38),
     Widget("projects", "PROJECTS", COMPACT, "1/3", "Projects: spend by project", 38),
     Widget("look", "WORTH A LOOK", COMPACT, "2/3", "Worth a look", 30),
-    Widget("month", "MONTH", COMPACT, "1/3", "Month: this month's days and pace", 30),
+    Widget(
+        "month", "MONTH", COMPACT, "1/3", "Month: this month's days and pace", 32
+    ),  # 7 x 4 inside
     Widget(
         "tokens",
         "TOKENS",
@@ -449,8 +450,9 @@ class Pick:
 
     line: int
     column: int
-    kind: str  # "calday"
-    value: int  # for "calday", days before today
+    kind: str  # "calday" or "monthday"
+    value: int  # "calday": days before today; "monthday": the day of the month
+    width: int = 1  # columns a click lands on
 
 
 @dataclass(frozen=True)
@@ -1108,7 +1110,7 @@ class _Tile:
         self.rows: list[str] = []
         self.items: list[tuple[int, int, int, str, str, str]] = []
         self.spans: list[tuple[int, int, int, str]] = []
-        self.picks: list[tuple[int, int, str, int]] = []  # (row, column, kind, value)
+        self.picks: list[tuple] = []  # (row, column, kind, value[, width])
 
     @property
     def title(self) -> str:
@@ -1862,7 +1864,7 @@ def _month_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
             if wide and amount:
                 spans.append((x + 4, len(amount), "dim"))
             if not future:
-                tile.picks.append((line, x + 1, "monthday", day))
+                tile.picks.append((line, x, "monthday", day, 3))  # the square and both digits
         tile.add(text.rstrip(), spans=spans)
     picked = first.replace(day=cursor)
     label = f"▸ {WEEKDAYS[picked.weekday()]} {picked:%m-%d}"
@@ -2038,6 +2040,27 @@ def _rhythm_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
     return tile
 
 
+def _wrap_cells(text: str, cells: int) -> list[str]:
+    """Wrap at spaces by display width, so wide (CJK) characters count as two columns;
+    a word wider than a line is split."""
+    lines: list[str] = []
+    line = ""
+    for word in text.split():
+        joined = f"{line} {word}" if line else word
+        if display_width(joined) <= cells:
+            line = joined
+            continue
+        if line:
+            lines.append(line)
+        line = ""
+        for ch in word:
+            if display_width(line + ch) > cells:
+                lines.append(line)
+                line = ""
+            line += ch
+    return [*lines, line] if line or not lines else lines
+
+
 def _look_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
     tile = _Tile("WORTH A LOOK", width)
     if not c.outliers:
@@ -2054,7 +2077,7 @@ def _look_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
         }.get(o.kind, "")
         # A narrow tile wraps an alert instead of cutting off its point: up to
         # LOOK_WRAP lines, indented under the "!", and only the first is the cell.
-        lines = textwrap.wrap(o.text, max(10, tile.inner - 2)) or [""]
+        lines = _wrap_cells(o.text, max(10, tile.inner - 2))
         if len(lines) > LOOK_WRAP:
             lines = [*lines[: LOOK_WRAP - 1], " ".join(lines[LOOK_WRAP - 1 :])]
         tile.add(f"! {lines[0]}", (o.kind, o.key, hint), spans=[(0, 1, "alert")])
@@ -2178,8 +2201,8 @@ def _layout(
                 )
             for row, col, length, role in tile.spans:
                 spans.append(Span(base + 1 + row, x0 + 2 + col, length, role))
-            for row, col, kind, value in tile.picks:
-                picks.append(Pick(base + 1 + row, x0 + 2 + col, kind, value))
+            for row, col, kind, value, *span in tile.picks:
+                picks.append(Pick(base + 1 + row, x0 + 2 + col, kind, value, *span))
             title_w = min(display_width(tile.title), max(1, tile.width - 5))  # as render() cuts it
             spans.append(Span(base, x0 + 3, title_w, "title"))
             boxes.append(

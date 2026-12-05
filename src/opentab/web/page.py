@@ -373,6 +373,7 @@ body.on-home #app,body.on-home #foot{display:none}
 .hm-tile.on h4{color:var(--accent)}
 .hm-cell,.hm-plan{display:flex;align-items:center;gap:12px;padding:3px 6px;border-radius:4px;font-size:13px;white-space:nowrap}
 .hm-cell{cursor:pointer}
+.hm-wrap{white-space:normal;min-width:0;overflow-wrap:anywhere}  /* Worth a look's alerts wrap in a narrow tile */
 .hm-cell.on{background:var(--panel2);box-shadow:inset 2px 0 0 var(--accent)}
 .hm-title{flex:1;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 .hm-machine .hm-title{min-width:0}
@@ -4854,7 +4855,7 @@ function renderHome() {
   const look = d.outliers.length ? d.outliers.slice(0, all(6)).map(o => cell(P.look, o.kind, o.key,
     { session: 'Enter opens the session', day: 'Enter opens that day in the explorer', model: 'Enter opens Trends · Models',
       trends: 'Enter opens Trends · ' + o.key, note: 'Enter explains how to fix it' }[o.kind] || '',
-    h('span', { class: 'hm-alert' }, '!'), h('span', null, o.text))) : [h('div', { class: 'hm-dim' }, 'Nothing unusual this week.')];
+    h('span', { class: 'hm-alert' }, '!'), h('span', { class: 'hm-wrap' }, o.text))) : [h('div', { class: 'hm-dim' }, 'Nothing unusual this week.')];
   // Opt-in panels: a year of days, harnesses, the token mix, averages, weekly rhythm.
   const heatGrid = (cols, label, row, wide) => {
     // cols: [[header, [value or null] x7, [date or null] x7]], one per column.
@@ -4963,7 +4964,7 @@ function renderHome() {
       return iso > today ? null : d.daily.get(iso) || 0;
     });
     const peak = Math.max(0, ...vals.filter(v => v != null));
-    const wide = (shown.find(([k]) => k === 'month') || [])[1] !== '1/3' || Z === 'month';
+    const wide = ['full', '2/3', '1/2'].includes((shown.find(([k]) => k === 'month') || [])[1]) || Z === 'month';
     const grid = h('div', { class: 'hm-month' + (wide ? ' wide' : '') },
       H_WEEKDAYS.map(w => h('span', { class: 'hd' }, w.slice(0, 2))),
       Array.from({ length: lead }, () => h('i', { class: 'pad' })),
@@ -5071,11 +5072,13 @@ function homeHop(right) {
   cells.forEach((c, i) => {
     const r = c.el.getBoundingClientRect();
     if (right ? r.left > box.right - 4 : r.right < box.left + 4) {
-      const dist = Math.abs(r.top - box.top);
-      if (best == null || dist < best[0]) best = [dist, i];
+      // Nearest line first, then the nearest column (TUI: _home_hop): four tiles in a
+      // row share a top, and Left from the fourth must reach the third, not the first.
+      const dist = Math.abs(r.top - box.top), across = Math.abs(r.left - box.left);
+      if (best == null || dist < best[0] || (dist === best[0] && across < best[1])) best = [dist, across, i];
     }
   });
-  if (best) { HOME.index = best[1]; paintHomeCursor(); }
+  if (best) { HOME.index = best[2]; paintHomeCursor(); }
 }
 function homeZoom(widget) {
   // Maximise a widget (null: the grid again), keeping the selected cell where it shows.
@@ -5093,10 +5096,16 @@ function homeZoom(widget) {
 const H_MARKS = { full: 'full', '2/3': '⅔', '1/2': '½', '1/3': '⅓', '1/4': '¼' };
 function openHomePick() {
   HOME.zoom = null;
-  HOME.pick = { draft: HOME_DATA.layout.order.map(r => r.slice()), i: 0, error: '', saving: false };
+  // The preview may clamp the cursor; cancelling puts it back (TUI: _home_index_before_menu).
+  HOME.pick = { draft: HOME_DATA.layout.order.map(r => r.slice()), i: 0, error: '', saving: false, index: HOME.index };
   renderHome(); renderHomePick();
 }
-function closeHomePick() { HOME.pick = null; renderHomePick(); renderHome(); }
+function closeHomePick(saved) {
+  const p = HOME.pick;
+  HOME.pick = null;
+  if (p) HOME.index = saved ? 0 : p.index;
+  renderHomePick(); renderHome();
+}
 function homePickDefaults() {
   const cat = HOME_DATA.layout.catalog;
   return Object.keys(cat).map(k => [k, cat[k].show, cat[k].size]);
@@ -5104,7 +5113,7 @@ function homePickDefaults() {
 function homePickEdit(act, index) {
   const p = HOME.pick, d = p.draft, pinned = HOME_DATA.layout.pinned;
   const i = index == null ? p.i : index, row = d[i];
-  if (!row) return;
+  if (!row || p.saving) return;  // the draft is being saved: an edit now would be lost
   if (act === 'toggle') { if (row[0] !== pinned) row[1] = !row[1]; }
   else if (act === 'narrower' || act === 'wider') {
     const sizes = HOME_DATA.layout.catalog[row[0]].sizes, at = sizes.indexOf(row[2]);
@@ -5127,7 +5136,10 @@ function saveHomePick() {
       if (!ok || !body.ok) throw new Error(body.message || 'not saved');
       Object.assign(HOME_DATA.layout, { order: body.order });
       HOME_DATA.widgets = body.widgets;
-      closeHomePick();
+      // The roster is read only while Machines shows (privacy and cost): a page that
+      // never carried it reloads to fetch it (the server dropped its cached page).
+      if (body.widgets.some(([k]) => k === 'machines') && !HOME_DATA.machines.length) { location.reload(); return; }
+      closeHomePick(true);
       const hint = document.getElementById('home-hint');
       if (hint) hint.textContent = 'Saved: Home shows ' + body.widgets.length + ' of ' + body.order.length + ' panels, here and in the terminal app';
     })
@@ -5172,14 +5184,14 @@ function renderHomePick() {
   });
   const panel = h('div', { class: 'tr-panel tp-panel' },
     h('div', { class: 'tr-head' }, h('h3', null, 'Home layout'),
-      h('button', { class: 'tr-close', style: 'margin-left:auto', onclick: closeHomePick }, 'esc ✕')),
+      h('button', { class: 'tr-close', style: 'margin-left:auto', onclick: () => closeHomePick() }, 'esc ✕')),
     h('p', { class: 'tr-note' }, 'top to bottom · space show/hide · K/J move · </> size · d defaults · saved for the terminal app too'),
     h('div', { class: 'tp-list', style: 'max-height:none' }, rows),
     p.error ? h('p', { class: 'hp-err' }, p.error) : null,
     h('div', { class: 'tp-foot' },
       h('button', { class: 'hbtn primary', disabled: p.saving ? '' : null, onclick: saveHomePick }, p.saving ? 'saving…' : 'keep (enter)'),
       h('button', { class: 'hbtn', onclick: () => homePickEdit('defaults') }, 'defaults (d)'),
-      h('button', { class: 'hbtn', onclick: closeHomePick }, 'cancel (esc)')));
+      h('button', { class: 'hbtn', onclick: () => closeHomePick() }, 'cancel (esc)')));
   panel.addEventListener('click', e => e.stopPropagation());
   host.appendChild(panel);
   const cur = host.querySelectorAll('.hp-row')[p.i];
@@ -5212,7 +5224,7 @@ function homeKey(e) {
     const i = cells.findIndex(c => c.panel === +e.key);
     if (i >= 0) { HOME.index = i; paintHomeCursor(); }
   } else if (e.key === 'Tab') {
-    const panels = [...new Set(cells.map(c => c.panel))].sort();
+    const panels = [...new Set(cells.map(c => c.panel))].sort((a, b) => a - b);  // 10 after 9
     if (panels.length && cur) {
       const pos = panels.indexOf(cur.panel), next = panels[(pos + (e.shiftKey ? -1 : 1) + panels.length) % panels.length];
       HOME.index = cells.findIndex(c => c.panel === next); paintHomeCursor();

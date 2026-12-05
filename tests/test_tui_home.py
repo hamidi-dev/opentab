@@ -407,6 +407,45 @@ def test_home_widgets_round_trip_through_state_with_unknown_entries():
     assert ("look", False, "2/3") in fresh.home_widget_order()
 
 
+def test_an_unchanged_layout_never_undoes_one_the_browser_saved():
+    from opentab.persistence import state
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "state.json")
+        with patch.object(state, "state_path", lambda migrate=True: path):
+            first = _home_app()
+            first.home_widgets = [{"widget": "look", "show": False}]
+            state.save_state(first)
+            tui = _home_app()
+            state.apply_state(tui, tui.args, state.load_state(path))
+            browser = [{"widget": "calendar", "show": True, "size": "full"}]
+            state.update_home_widgets(lambda _found: browser, path)
+            state.save_state(tui)  # quitting the TUI without touching Home
+            assert state.load_state(path)["home_widgets"] == browser
+            tui.home_widgets = [{"widget": "rhythm", "show": True, "size": "1/2"}]
+            state.save_state(tui)  # a layout this window changed is still written
+            assert state.load_state(path)["home_widgets"] == tui.home_widgets
+
+
+def test_wrapping_counts_wide_characters_as_two_columns():
+    wrapped = home_views._wrap_cells("漢" * 23 + " END", 26)
+    assert all(display_width(line) <= 26 for line in wrapped)
+    assert "".join(wrapped).replace(" ", "") == "漢" * 23 + "END"
+
+
+def test_month_keeps_all_seven_days_and_a_click_lands_on_the_digit():
+    assert home_views.WIDGET_BY_KEY["month"].min_width >= 4 * 7 + 4
+    layout = home_views.home_layout(
+        _opt_in_cockpit(), 120, widgets=[("now", "1/2"), ("month", "1/4"), ("look", "1/4")]
+    )
+    box = next(b for b in layout.boxes if b.widget == "month")
+    assert box.right - box.left + 1 >= home_views.WIDGET_BY_KEY["month"].min_width
+    head = next(line for line in layout.lines if "Mo" in line and "Su" in line)
+    assert head  # Sunday is not cut off
+    picks = [p for p in layout.picks if p.kind == "monthday"]
+    assert picks and all(p.width == 3 for p in picks)  # square and both digits
+
+
 def test_a_narrow_worth_a_look_wraps_alerts_and_keeps_one_cell_each():
     long = "Claude Code deletes history after 30 days: 12 sessions go this week"
     words = " ".join(f"word{i}" for i in range(40))
@@ -630,10 +669,38 @@ def test_left_right_cross_tile_columns():
     _draw(app)
     items = app.home_items()
     app.home_index = next(i for i, it in enumerate(items) if it.kind == "trends")
+    start = items[app.home_index].column
     app.handle_key(None, ord("l"))
-    assert items[app.home_index].column > items[0].column + 40
+    right = items[app.home_index].column
+    assert right > start + 30
     app.handle_key(None, ord("h"))
-    assert items[app.home_index].column < 10
+    assert items[app.home_index].column < right
+    # Four tiles side by side share their lines: Left steps one tile at a time.
+    app.home_widgets = [
+        {"widget": key, "show": True, "size": "1/4"}
+        for key in ("month", "tokens", "averages", "plans")
+    ] + [{"widget": "now", "show": True, "size": "full"}]
+    _draw(app, 40, 170)
+    items = app.home_items()
+    columns = sorted({it.column for it in items if it.panel in (2, 3, 4)})
+    app.home_index = next(i for i, it in enumerate(items) if it.column == columns[-1])
+    for want in reversed(columns[:-1]):
+        app.handle_key(None, ord("h"))
+        assert items[app.home_index].column == want  # never skips a tile
+
+
+def test_left_and_right_step_to_the_nearest_tile_on_a_shared_line():
+    app = _home_app()
+    items = [
+        home_views.HomeItem(5, col, 10, "trends", f"k{col}", n)
+        for n, col in enumerate((2, 44, 86, 128), 1)
+    ]
+    app.home_index = 3
+    for want in (86, 44, 2):
+        app._home_hop(items, right=False)
+        assert items[app.home_index].column == want  # never the leftmost in one jump
+    app._home_hop(items, right=True)
+    assert items[app.home_index].column == 44
 
 
 def test_week_cell_opens_trends_above_home_and_closing_lands_back():
@@ -1961,7 +2028,7 @@ def test_month_grid_shows_this_month_monday_first_with_past_days_pickable():
     assert tile.rows[0].split() == ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
     # June 2026 starts on a Monday; today is the 20th, so the 21st on have no square.
     assert tile.rows[1].startswith("■ 1") and "■21" not in "\n".join(tile.rows)
-    assert sorted(value for _r, _c, kind, value in tile.picks if kind == "monthday") == list(
+    assert sorted(value for _r, _c, kind, value, *_w in tile.picks if kind == "monthday") == list(
         range(1, 21)
     )
     cursor = next(item for item in tile.items if item[3] == "monthday")
