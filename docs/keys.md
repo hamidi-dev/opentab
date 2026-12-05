@@ -11,8 +11,9 @@ Every key below can be remapped; see [Remap any key](configuration.md#remap-any-
 
 OpenTab opens on **Home**, a cockpit over a dashboard, in six numbered panels:
 
-- **[1] Now**: sessions active in the last 20 minutes with model, turns, cost,
-  context fill and roughly how many turns until the window is full; then today's
+- **[1] Now**: sessions active in the last 20 minutes with project, model, turns,
+  cost, context fill, roughly how many turns until the window is full, and whether
+  the agent is still working or idle; then today's
   spend against a usual day, the burn per worked hour and today's cache hit rate.
 - **[2] Plans**: subscription meters, shown only when there is plan data. ChatGPT's
   5-hour and weekly percent come from the latest Codex session. Claude Code records
@@ -27,6 +28,11 @@ OpenTab opens on **Home**, a cockpit over a dashboard, in six numbered panels:
 
 When nothing in scope has a recorded cost (subscription usage) and `$` is off, Home
 shows API-equivalent estimates marked `~` instead of a screen of `$0.00`.
+
+Home keeps itself current: while it is on screen it re-reads your sessions and plan
+readings every 15 seconds (every minute if that takes long), and `r` does it at once.
+A plan reading older than 30 minutes is dimmed and marked stale; ChatGPT's only
+changes when Codex runs, and a fresh Claude reading needs OpenTab's Plans feature.
 
 `j`/`k` move between cells, `1`-`6` or `Tab` / `Shift-Tab` jump between panels, and
 `h`/`l` walk the chart's days or cross to the other tile column. The line under the

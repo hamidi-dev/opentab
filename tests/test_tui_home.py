@@ -475,3 +475,52 @@ def test_today_line_fits_a_narrow_now_tile():
     inside = line[now_box.left : now_box.right + 1]
     assert "cache" in inside or "/h" in inside  # shortened, not cut mid-word
     assert inside.rstrip().endswith("┃")
+
+
+def test_activity_says_working_then_idle():
+    s = _session("a", "2026-06-20 14:59:10")
+    assert home_views.activity(s, NOW) == "working"
+    s = _session("b", "2026-06-20 14:52:00")
+    assert home_views.activity(s, NOW) == "idle 8m"
+
+
+def test_old_plan_readings_are_marked_stale_and_dimmed():
+    now = NOW.timestamp()
+    report = {
+        "plans": [
+            {
+                "vendor": "Claude",
+                "tier": "claude_pro",
+                "observed_at": now - 3 * 3600,
+                "limits": [{"limit": "7d", "used_pct": 43, "resets_at": now + 86400}],
+            }
+        ]
+    }
+    (plan,) = home_views.plan_gauges(report, now)
+    assert plan.stale and plan.observed == "3h ago"
+    layout = home_views.home_layout(_cockpit(plans=(plan,)), 140)
+    assert "Claude Pro · read 3h ago · stale" in "\n".join(layout.lines)
+    week_line = next(i for i, line in enumerate(layout.lines) if "week" in line and "43%" in line)
+    assert all(sp.role != "bar" for sp in layout.spans if sp.line == week_line and sp.column > 100)
+
+
+def test_home_reloads_quietly_on_idle_ticks_and_backs_off_when_slow():
+    app = _home_app()
+    calls = []
+    app.reload = lambda quiet=False: calls.append(quiet)
+    app._home_tick()  # first tick only marks the snapshot time
+    assert calls == []
+    app._home_refreshed -= app.HOME_REFRESH_S + 1
+    app._home_tick()
+    assert calls == [True] and app._home_refresh_every == app.HOME_REFRESH_S
+    app.help = True  # a pager on top: no refresh under it
+    app._home_refreshed -= app.HOME_REFRESH_S + 1
+    app._home_tick()
+    assert calls == [True]
+    app.help = False
+    import time as _time
+
+    app.reload = lambda quiet=False: _time.sleep(app.HOME_REFRESH_BUDGET_S + 0.05)
+    app._home_tick()
+    assert app._home_refresh_every == app.HOME_REFRESH_SLOW_S
+    assert app._input_timeout_ms() == app.HOME_TICK_MS
