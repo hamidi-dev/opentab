@@ -17,8 +17,9 @@ work.
 ## Home
 
 The browser opens on the same Home as the terminal app: Now, Plans, the 30-day
-chart with its day cursor, today's session lanes, models and **Worth a look**, with the same keys
-(`j`/`k`, `1`-`6`, `Tab`, `h`/`l`, `Enter`, `.`) and a **⌂ home** button in the
+chart with its day cursor, today's session lanes, models, projects and **Worth a look**,
+in the panels and order chosen with `e` in the terminal app, with the same keys
+(`j`/`k`, `1`-`7`, `Tab`, `h`/`l`, `Enter`, `.`) and a **⌂ home** button in the
 header. Home is the top level: `Enter` on the today line goes to the explorer's top
 level, `.` back to where you were, and `Esc` from the explorer's top level comes back
 once any drill is closed. `$` re-prices it in place. A saved HTML file shows Home as

@@ -1001,6 +1001,8 @@ class Renderer:
             self.draw_range_picker(stdscr, height, width)
         elif self.theme_menu:
             self.draw_theme_menu(stdscr, height, width)
+        elif self.app.home_widget_menu:
+            self.draw_home_widget_menu(stdscr, height, width)
         elif self.demo_menu:
             self.draw_demo_menu(stdscr, height, width)
         elif self.source_menu:
@@ -6222,6 +6224,35 @@ class Renderer:
             buttons=self._menu_buttons("menu.demo", "Apply", extra=extra),
         )
 
+    def draw_home_widget_menu(self, stdscr: curses.window, scr_h: int, scr_w: int) -> None:
+        # The `e` picker on Home: a check list of its panels in display order. Space
+        # shows or hides one, K/J move it, Enter keeps the new Home, Esc drops it.
+        # Home behind it is drawn from the draft, so every change previews live.
+        draft = self.app.home_widget_draft
+        # Moves and defaults ride in the intro: a wide button bar would hide the preview.
+        move = self._keys("menu.home", "move_up", "move_down")
+        reset = self._key("menu.home", "defaults")
+        intro = " · ".join(
+            filter(
+                None,
+                ("Home, top to bottom", move and f"{move} move", reset and f"{reset} defaults"),
+            )
+        )
+        layout = menus.check_menu(
+            intro,
+            [(home_views.WIDGET_BY_KEY[k].label, on) for k, on in draft],
+            self.app.home_widget_menu_index,
+        )
+        extra = [self._button("menu.home", "toggle", "Show/hide")]
+        self.draw_modal(
+            stdscr,
+            scr_h,
+            scr_w,
+            "Home",
+            self._menu_lines(layout),
+            buttons=self._menu_buttons("menu.home", "Keep", extra=extra),
+        )
+
     def draw_tag_suggestions(self, stdscr: curses.window, height: int, width: int) -> bool:
         """Tag completions with their scoped totals, floating just above the filter line."""
         rows = self.tag_suggestions()
@@ -7048,6 +7079,10 @@ class Renderer:
         if sel is not None and sel.hint:
             self.write(stdscr, hint_y, 1, "› " + shorten(sel.hint, width - 4), curses.color_pair(4))
         frame_chars = set("┏┓┗┛━┃+|")
+        picked = None
+        if self.app.home_widget_menu and self.app.home_widget_draft:
+            draft, i = self.app.home_widget_draft, self.app.home_widget_menu_index
+            picked = draft[max(0, min(i, len(draft) - 1))][0]
         frame = curses.color_pair(4)
         active_frame = curses.color_pair(6) | curses.A_BOLD
         for i, text_line in enumerate(lines[scroll : scroll + h]):
@@ -7072,9 +7107,15 @@ class Renderer:
                     self._add_rows_region(
                         "homerow", ly, item.column, item.column + item.length - 1, k, 1
                     )
-            # The selected cell's panel wears the active border, like every focused box.
+            # The selected cell's panel wears the active border, like every focused box;
+            # with the e picker open, the panel under its cursor does instead.
             for box in layout.boxes:
-                if sel is None or box.panel != sel.panel or not box.top <= index <= box.bottom:
+                active = (
+                    box.widget == picked
+                    if picked is not None
+                    else sel is not None and box.panel == sel.panel
+                )
+                if not active or not box.top <= index <= box.bottom:
                     continue
                 if index in (box.top, box.bottom):
                     edge = at(box.left, box.right + 1 - box.left)
