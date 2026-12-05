@@ -24,6 +24,7 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Callable
 
+from opentab.api import _http
 from opentab.persistence import plan_readings
 
 USAGE_URL = "https://api.github.com/copilot_internal/user"
@@ -98,7 +99,7 @@ def read_login(dirs: list[str] | None = None) -> tuple[str, str]:
     return (dotcom or logins)[0]
 
 
-def fetch(login: tuple[str, str], opener: Callable = urllib.request.urlopen) -> dict:
+def fetch(login: tuple[str, str], opener: Callable = _http.urlopen) -> dict:
     host, token = login
     headers = {
         "Authorization": f"token {token}",
@@ -194,19 +195,30 @@ def refresh(
     login_reader: Callable[[], tuple[str, str]] = read_login,
     fetcher: Callable[[tuple[str, str]], dict] = fetch,
     root: str | None = None,
+    allowed: Callable[[], bool] = lambda: True,
 ) -> str | None:
     """Fetch and keep one reading; returns an error message, or None."""
     now = time.time() if now is None else now
     try:
-        payload = fetcher(login_reader())
+        login = login_reader()
+        if not allowed():
+            # A Keychain or CLI read can block; demo or "off" meanwhile stops the call.
+            return None
+        payload = fetcher(login)
         values, counts = readings(payload)
     except UsageError as exc:
+        if not allowed():  # demo or off since: an error is not ours to keep either
+            return None
         plan_readings.mark_attempt(now, str(exc), root, PROVIDER)
         return str(exc)
     except Exception as exc:  # a thread must not die silently with the reason
+        if not allowed():
+            return None
         message = f"usage read failed: {type(exc).__name__}"
         plan_readings.mark_attempt(now, message, root, PROVIDER)
         return message
+    if not allowed():  # turned off while the request was out: keep nothing
+        return None
     plan_readings.mark_attempt(now, None, root, PROVIDER)
     # Keep an empty reading too: a plan without a quota supersedes any old meter.
     plan_readings.append_reading(values, plan_name(payload), now, root, PROVIDER, counts)

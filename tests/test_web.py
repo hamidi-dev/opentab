@@ -5508,3 +5508,12 @@ assert.equal(resets, 1);  // even when opening the same scope again
         text=True,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_web_home_pointer_uses_screen_order_and_w_reaches_whats_new():
+    js = _js_source()
+    home_key = re.search(r"^function homeKey\(e\) \{.*?^\}", js, re.M | re.S)[0]
+    assert "else if (e.key === 'W') return false;" in home_key  # not swallowed on Home
+    # Hover and click index HOME.cells (sorted to screen order), never the build list.
+    assert "HOME.index = cells.indexOf(entry)" not in js
+    assert js.count("(HOME.cells || []).indexOf(entry)") == 2

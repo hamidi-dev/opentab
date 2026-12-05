@@ -4640,8 +4640,9 @@ function renderHome() {
   const cell = (panel, kind, key, hint, ...kids) => {
     const entry = { panel, kind, key, hint };
     const el = h('div', { class: 'hm-cell', role: 'button', tabindex: '-1',
-      onclick: e => { e.stopPropagation(); HOME.index = cells.indexOf(entry); homeGo(entry); } }, ...kids);
-    el.addEventListener('mouseenter', () => { HOME.index = cells.indexOf(entry); paintHomeCursor(); });
+      onclick: e => { e.stopPropagation(); HOME.index = (HOME.cells || []).indexOf(entry); homeGo(entry); } }, ...kids);
+    // HOME.cells is the drawn set in screen order (sorted below), not this build order.
+    el.addEventListener('mouseenter', () => { const i = (HOME.cells || []).indexOf(entry); if (i >= 0) { HOME.index = i; paintHomeCursor(); } });
     entry.el = el;
     if (panel) cells.push(entry);  // a hidden panel's cells never take the cursor
     return el;
@@ -4880,6 +4881,7 @@ function homeKey(e) {
   else if (e.key === 'R') openRange();
   else if (e.key === '$' && !META.demo) { MODE = MODE === 'api' ? 'real' : 'api'; render(false); }
   else if (e.key === 't' || e.key === 'p' || e.key === 'u' || e.key === 'm') { closeHome(); return false; }
+  else if (e.key === 'W') return false;  // What's New works from Home too
   else return true;
   return true;
 }
