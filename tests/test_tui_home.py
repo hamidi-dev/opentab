@@ -1,3 +1,5 @@
+import os
+import tempfile
 from datetime import date, datetime, timedelta
 from unittest.mock import patch
 
@@ -37,6 +39,7 @@ def _cockpit(**over):
         month=60.0,
         usual_month=40.0,
         models=(("anthropic/opus", 30.0), ("openai/gpt", 10.0)),
+        projects=(("/tmp/web", 25.0), ("/tmp/api", 15.0)),
         outliers=(),
     )
     base.update(over)
@@ -178,14 +181,14 @@ def test_today_panel_draws_lanes_on_an_hour_axis_and_opens_sessions():
     )
     layout = home_views.home_layout(_cockpit(lanes=(b, a)), 120, keys={"select": "Enter"})
     text = "\n".join(layout.lines)
-    assert "[3] TODAY" in text and "PROJECTS" not in text
+    assert "[2] TODAY" in text  # numbered as shown: no PLANS here
     axis = next(line for line in layout.lines if " 09 " in line)
     assert axis.rstrip(" ┃").endswith("now")
     lane_a = next(line for line in layout.lines if "fix login" in line)
     lane_b = next(line for line in layout.lines if "parser" in line)
     assert layout.lines.index(lane_a) < layout.lines.index(lane_b)  # earliest start first
     assert "▲━" in lane_a and "●" in lane_b and "▲" in lane_b
-    opens = [i for i in layout.items if i.panel == 3]
+    opens = [i for i in layout.items if i.panel == 2]
     assert [i.key for i in opens] == ["a", "b"] and all(i.length < 30 for i in opens)
     reading = home_views.home_layout(_cockpit(lanes=None), 120)
     assert "reading today's sessions…" in "\n".join(reading.lines)
@@ -237,6 +240,80 @@ def test_today_lanes_fill_on_idle_ticks_after_the_model_scan_and_survive_reloads
     app._turns_by_session.clear()  # what a reload does
     app._home_tick()
     assert reads == ["t"]  # unchanged since: not read again
+
+
+def test_widget_order_keeps_saved_order_pins_now_and_adds_new_widgets():
+    saved = [
+        {"widget": "look", "show": True},
+        {"widget": "now", "show": False},  # Now cannot be hidden
+        {"widget": "models", "show": False},
+        {"widget": "from-the-future", "show": True},
+        "garbage",
+    ]
+    order = home_views.widget_order(saved)
+    assert order[:3] == (("now", True), ("look", True), ("models", False))
+    assert {k for k, _on in order} == set(home_views.WIDGET_BY_KEY)  # the rest join, shown
+    kept = home_views.save_widget_order(order, saved)
+    assert {"widget": "from-the-future", "show": True} in kept and "garbage" in kept
+    assert home_views.widget_order(kept) == order
+
+
+def test_layout_flows_the_chosen_widgets_and_numbers_what_shows():
+    c = _cockpit(plans=_demo_plans())
+    layout = home_views.home_layout(c, 140, widgets=["now", "models", "look", "projects"])
+    text = "\n".join(layout.lines)
+    assert "PLANS" not in text and "LAST 30 DAYS" not in text and "TODAY" not in text
+    assert "[2] MODELS" in text and "[3] WORTH A LOOK" in text and "[4] PROJECTS" in text
+    boxes = {b.panel: b for b in layout.boxes}
+    assert boxes[2].top == boxes[3].top and boxes[2].right + 1 == boxes[3].left  # a pair
+    assert boxes[4].left == 0 and boxes[4].right == 139  # the odd half takes the row
+    narrow = home_views.home_layout(c, 80, widgets=["now", "plans", "models", "look"])
+    assert all(b.left == 0 for b in narrow.boxes)  # nothing side by side on 80 columns
+    bare = home_views.home_layout(_cockpit(), 140, widgets=["now", "plans", "look"])
+    assert "PLANS" not in "\n".join(bare.lines)  # no plan data, no panel, no number gap
+    assert "[2] WORTH A LOOK" in "\n".join(bare.lines)
+
+
+def test_e_picker_hides_moves_and_saves_home_panels():
+    app = _home_app()
+    _draw(app)
+    app.handle_key(None, ord("e"))
+    assert app.home_widget_menu and "Home, top to bottom" in _draw(app)
+    app.handle_key(None, ord(" "))  # Now is pinned: refused
+    assert app.home_widget_draft[0] == ("now", True)
+    app.handle_key(None, ord("j"))
+    app.handle_key(None, ord("K"))  # nothing moves above Now
+    assert app.home_widget_draft[1][0] == "plans"
+    app.handle_key(None, ord("j"))  # today
+    assert any(b.widget == "today" for b in app.home_layout(130, 40).boxes)
+    app.handle_key(None, ord(" "))
+    preview = _draw(app)  # Home behind the picker already shows the draft
+    assert "] TODAY" not in preview and "Home, top to bottom" in preview
+    app.handle_key(None, ord("J"))  # today below the chart
+    app.handle_key(None, 27)  # Esc: dropped, and Home is back as it was
+    assert app.home_widgets == [] and not app.home_widget_menu
+    assert "] TODAY" in _draw(app)
+    app.handle_key(None, ord("e"))
+    for key in ("j", "j", " ", "J", "\n"):
+        app.handle_key(None, ord(key))
+    order = [k for k, _on in app.home_widget_order()]
+    assert order[2:4] == ["days", "today"] and ("today", False) in app.home_widget_order()
+    assert "TODAY" not in _draw(app)
+
+
+def test_home_widgets_round_trip_through_state_with_unknown_entries():
+    from opentab.persistence import state
+
+    app = _home_app()
+    app.home_widgets = [{"widget": "look", "show": False}, {"widget": "x-new", "show": True}]
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "state.json")
+        with patch.object(state, "state_path", lambda migrate=True: path):
+            state.save_state(app)
+        fresh = _home_app()
+        state.apply_state(fresh, fresh.args, state.load_state(path))
+    assert fresh.home_widgets == app.home_widgets
+    assert ("look", False) in fresh.home_widget_order()
 
 
 def test_plan_meters_draw_a_line_over_a_dim_track_and_show_any_use():
@@ -604,9 +681,9 @@ def test_layout_numbers_the_panels_and_hints_every_cell():
         _cockpit(plans=_demo_plans()), 140, keys={"select": "Enter", "days": "h/l"}
     )
     text = "\n".join(layout.lines)
-    for n, name in enumerate(home_views.PANELS, 1):
-        assert f"[{n}] {name}" in text
-    assert {item.panel for item in layout.items} >= {1, 2, 4, 5}  # TODAY waits for lanes
+    for n, widget in enumerate(home_views.WIDGETS, 1):  # all shown: numbered in order
+        assert f"[{n}] {widget.name}" in text
+    assert {item.panel for item in layout.items} >= {1, 2, 4, 5, 6}  # TODAY waits for lanes
     assert all(item.hint.startswith("Enter") for item in layout.items)
     day = next(item for item in layout.items if item.kind == "chartday")
     assert day.panel == 4 and day.key == TODAY.isoformat() and "h/l walk the days" in day.hint
@@ -615,8 +692,8 @@ def test_layout_numbers_the_panels_and_hints_every_cell():
 def test_panel_keys_jump_and_h_l_walk_the_chart_days():
     app = _home_app()
     _draw(app)
-    app.handle_key(None, ord("4"))
-    assert app.home_selected().panel == 4 and app.home_selected().kind == "chartday"
+    app.handle_key(None, ord("3"))  # no plan data: TODAY is 2, the chart 3
+    assert app.home_selected().panel == 3 and app.home_selected().kind == "chartday"
     app.handle_key(None, ord("h"))
     app.handle_key(None, ord("h"))
     assert app.home_selected().key == (date.today() - timedelta(days=2)).isoformat()
@@ -652,7 +729,7 @@ def test_home_switches_to_estimates_only_when_nothing_is_recorded():
 def test_layout_reports_each_panel_box_for_the_active_border():
     layout = home_views.home_layout(_cockpit(plans=_demo_plans()), 140)
     boxes = {box.panel: box for box in layout.boxes}
-    assert set(boxes) == {1, 2, 3, 4, 5, 6}
+    assert set(boxes) == {1, 2, 3, 4, 5, 6, 7}
     now, plans = boxes[1], boxes[2]
     assert now.top == plans.top and now.right + 1 == plans.left  # side by side
     for box in boxes.values():

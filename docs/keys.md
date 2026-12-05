@@ -9,26 +9,29 @@ Every key below can be remapped; see [Remap any key](configuration.md#remap-any-
 
 ## How the views nest
 
-OpenTab opens on **Home**, a cockpit over a dashboard, in six numbered panels:
+OpenTab opens on **Home**, a cockpit over a dashboard of numbered panels. By default
+all of these show, in this order; `e` on Home picks which show and their order (`Space`
+shows or hides one, `K`/`J` move it, `d` restores the defaults, `Enter` keeps it). Now
+always shows first. Panels are numbered as they appear, and `1`–`7` jump to them.
 
-- **[1] Now**: today's spend against a usual day, the burn per worked hour and
+- **Now**: today's spend against a usual day, the burn per worked hour and
   today's cache hit rate. Home opens on this line, and `Enter` on it goes to the full
   explorer. Below it, sessions active in the last 20 minutes with project, model,
   turns, cost, context fill (a sparkline of recent turns, so growth and a compaction's
   drop show), roughly how many turns until the window is full, and whether the agent
   is still working or idle. When Home shows one harness, an empty Now names it.
-- **[2] Plans**: subscription meters, shown only when there is plan data. ChatGPT's
+- **Plans**: subscription meters, shown only when there is plan data. ChatGPT's
   5-hour and weekly percent come from the latest Codex session. Claude Code records
   none itself, so a Claude meter appears only when OpenTab already stored a Claude
   reading in its own state files (`limits/claude-api.jsonl` or `claude-tap.jsonl`).
-- **[3] Today**: one lane per session active today on a time axis. A heavy line is
+- **Today**: one lane per session active today on a time axis. A heavy line is
   the agent working, a thin one a wait (for your reply, or a pause under two hours),
   `▲` each message you sent, `●` a session still running. `Enter` on a lane opens the
   session. Lanes fill in shortly after Home appears.
-- **[4] Last 30 days**: a bar chart with a dashed usual-day line and a day cursor,
+- **Last 30 days**: a bar chart with a dashed usual-day line and a day cursor,
   then the week, month and this month's pace against your usual.
-- **[5] Models**: the spend split for the active range.
-- **[6] Worth a look**: a nearly full context, a plan about to run out, history a
+- **Models** and **Projects**: the spend split for the active range.
+- **Worth a look**: a nearly full context, a plan about to run out, history a
   harness is about to delete, a cache hit drop, a month on pace well above the last,
   an unusually expensive session or day, or a model that took over this week.
 

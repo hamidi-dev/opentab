@@ -409,6 +409,7 @@ def test_every_registry_action_is_discoverable():
         "menu.range",
         "menu.theme",
         "menu.demo",
+        "menu.home",
         "menu.launch",
         "menu.whatif",
         "menu.whatif.filter",

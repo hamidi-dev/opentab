@@ -240,6 +240,7 @@ def save_state(app: App) -> None:
         "focus": app.focus,
         "zoom_maximized": app.zoom_maximized,
         "home_on_start": app.home_on_start,
+        "home_widgets": app.home_widgets,
         "change_side_by_side": app.change_side_by_side,
         "show_api_prices": app.show_api_prices,
         "chart_tokens": app.chart_tokens,
@@ -392,6 +393,8 @@ def apply_state(app: App, args: argparse.Namespace, state: dict) -> None:
         app.zoom_maximized = state["zoom_maximized"]
     if isinstance(state.get("home_on_start"), bool):
         app.home_on_start = state["home_on_start"]
+    if isinstance(state.get("home_widgets"), list):
+        app.home_widgets = state["home_widgets"]  # kept whole: widget_order reads it
     if isinstance(state.get("change_side_by_side"), bool):
         app.change_side_by_side = state["change_side_by_side"]
     pinned = state.get("pinned_models")

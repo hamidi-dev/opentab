@@ -614,6 +614,12 @@ class App:
         self.home_chart_day = home_views.CHART_DAYS - 1  # the chart cursor starts on today
         self._home_return = False
         self._home_cache: tuple | None = None
+        # Saved `home_widgets` entries as found, unknown ones included (widget_order
+        # reads them); the picker edits a draft and writes it back on Enter.
+        self.home_widgets: list = []
+        self.home_widget_menu = False
+        self.home_widget_menu_index = 0
+        self.home_widget_draft: list[tuple[str, bool]] = []
         # TODAY lanes per session, keyed by (demo, id) -> (ended_at, times, prompts).
         # Outlives reloads, which clear the turn rows: a session is re-read only once
         # its last activity moved.
@@ -921,6 +927,7 @@ class App:
             or self.launch_menu is not None
             or self.range_picker is not None
             or any((self.theme_menu, self.source_menu, self.machine_menu, self.harness_menu))
+            or self.home_widget_menu
         ):
             return
         self.refresh_plan_limits()  # a no-op unless on and five minutes have passed
@@ -1244,6 +1251,13 @@ class App:
                 totals[str(row.get("model_name") or "unknown")] += float(value or 0)
         return sorted(((n, c) for n, c in totals.items() if c > 0), key=lambda kv: -kv[1])
 
+    def _home_projects(self, workflows, cost_of) -> list[tuple[str, float]]:
+        # Worktrees fold to their git root, as the Projects sidebar groups them.
+        totals: dict[str, float] = defaultdict(float)
+        for w in workflows:
+            totals[self.project_root(w.directory) or "unknown"] += float(cost_of(w) or 0)
+        return sorted(((n, c) for n, c in totals.items() if c > 0), key=lambda kv: -kv[1])
+
     def home_plans_report(self) -> dict | None:
         # A fuller Plans feature wins when present; otherwise Home reads the latest
         # ChatGPT meters Codex logged. Demo shows an invented plan, never yours.
@@ -1386,6 +1400,7 @@ class App:
             month=spend["month"],
             usual_month=spend["usual_month"],
             models=models,
+            projects=tuple(self._home_projects(workflows, cost_of)),
             outliers=tuple(alerts),
             range_label=self.range_label(),
             plans=plans,
@@ -1415,7 +1430,52 @@ class App:
         }
         # The digest is memoized per minute; ages and working/idle read the clock now.
         cockpit = replace(self.home_cockpit(), now=datetime.now())
-        return home_views.home_layout(cockpit, width, glyphs, keys, height)
+        # The e picker previews live: Home draws its draft until Enter keeps or Esc drops it.
+        order = self.home_widget_draft if self.home_widget_menu else self.home_widget_order()
+        widgets = [k for k, on in order if on]
+        return home_views.home_layout(cockpit, width, glyphs, keys, height, widgets)
+
+    # --- Which Home widgets show, in what order (e on Home) --------------------------
+
+    def home_widget_order(self) -> tuple[tuple[str, bool], ...]:
+        return home_views.widget_order(self.home_widgets)
+
+    def open_home_widget_menu(self) -> None:
+        self.home_widget_draft = list(self.home_widget_order())
+        self.home_widget_menu_index = 0
+        self.home_widget_menu = True
+
+    def handle_home_widget_menu_key(self, key: int | str) -> bool:
+        if key == 3:  # Ctrl-C still quits
+            return False
+        act = self.keymap.action("menu.home", key)
+        draft, i = self.home_widget_draft, self.home_widget_menu_index
+        if act == "cancel":
+            self.home_widget_menu = False
+        elif act in ("down", "up", "first", "last"):
+            step = {"down": i + 1, "up": i - 1, "first": 0, "last": len(draft) - 1}[act]
+            self.home_widget_menu_index = step % len(draft)
+        elif act == "toggle":
+            key_, on = draft[i]
+            if key_ == home_views.PINNED_WIDGET:
+                self.notify("Now always shows: Home opens on its today line", "error")
+            else:
+                draft[i] = (key_, not on)
+        elif act in ("move_up", "move_down"):
+            j = i + (1 if act == "move_down" else -1)
+            pinned = home_views.PINNED_WIDGET
+            if 0 <= j < len(draft) and pinned not in (draft[i][0], draft[j][0]):
+                draft[i], draft[j] = draft[j], draft[i]
+                self.home_widget_menu_index = j
+        elif act == "defaults":
+            self.home_widget_draft = list(home_views.widget_order([]))
+        elif act == "select":
+            self.home_widget_menu = False
+            self.home_widgets = home_views.save_widget_order(draft, self.home_widgets)
+            self.home_index = 0
+            shown = sum(on for _k, on in draft)
+            self.notify(f"Home shows {shown} of {len(draft)} panels")
+        return True
 
     def home_items(self) -> tuple[home_views.HomeItem, ...]:
         # The cells the last frame drew, so key ordinals match the screen.
@@ -1494,7 +1554,7 @@ class App:
     def _home_panel(self, panel: int) -> None:
         index = next((i for i, it in enumerate(self.home_items()) if it.panel == panel), None)
         if index is None:
-            self.notify(f"nothing to open in {home_views.PANELS[panel - 1].title()}", "error")
+            self.notify(f"nothing to open in panel {panel}", "error")
         else:
             self.home_index = index
 
@@ -1537,8 +1597,10 @@ class App:
                 self.home_chart_day += step  # walk the chart's day cursor
             else:
                 self._home_hop(items, act == "right")
-        elif act in ("panel_1", "panel_2", "panel_3", "panel_4", "panel_5", "panel_6"):
-            self._home_panel(int(act[-1]))
+        elif act and act.startswith("panel_"):
+            self._home_panel(int(act[len("panel_") :]))
+        elif act == "widgets":
+            self.open_home_widget_menu()
         elif act in ("next_panel", "prev_panel"):
             # Step to the next panel that has a cell, wrapping around.
             panels = sorted({it.panel for it in items})
@@ -10003,6 +10065,8 @@ class App:
             return self.handle_range_picker_key(key)
         if self.theme_menu:
             return self.handle_theme_menu_key(key)
+        if self.home_widget_menu:
+            return self.handle_home_widget_menu_key(key)
         if self.demo_menu:
             return self.handle_demo_menu_key(key)
         if self.source_menu:

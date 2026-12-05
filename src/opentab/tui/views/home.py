@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from statistics import median
 
-from opentab.presentation.formatting import display_width, money, pad, shorten
+from opentab.presentation.formatting import display_width, money, pad, short_path, shorten
 
 SPARK = "▁▂▃▄▅▆▇█"
 # Every cell a meter or chart bar can draw: the TUI keeps these out of reverse video.
@@ -37,7 +37,6 @@ CHART_ROWS = 4
 CHART_DAYS = 30
 TWO_COLUMNS_MIN = 96
 ALERT_LIMIT = 4
-PANELS = ("NOW", "PLANS", "TODAY", "LAST 30 DAYS", "MODELS", "WORTH A LOOK")
 PLANS_WIDTH = 40
 LANE_LIMIT = 6
 LANE_GAP_SECONDS = 30 * 60  # the Worked column's burst cap: a longer silence is idle
@@ -71,6 +70,59 @@ ASCII_GLYPHS = {
     **{"tl": "+", "tr": "+", "bl": "+", "br": "+", "h": "-", "v": "|"},
     **{"fill": "=", "half": "=", "track": "."},
 }
+
+
+@dataclass(frozen=True)
+class Widget:
+    """A Home panel people can show, hide and reorder; its size is fixed."""
+
+    key: str  # saved in state.json; never rename one
+    name: str  # the panel title
+    size: str  # "full" a whole row, "half" pairs with the next half, "side" beside the row above
+    label: str  # what the picker calls it
+
+
+WIDGETS = (
+    Widget("now", "NOW", "full", "Now: today's spend and the sessions running"),
+    Widget("plans", "PLANS", "side", "Plans: subscription limit meters"),
+    Widget("today", "TODAY", "full", "Today: one lane per session on a time axis"),
+    Widget("days", "LAST 30 DAYS", "half", "Last 30 days: chart, week, month and pace"),
+    Widget("models", "MODELS", "half", "Models: spend by model"),
+    Widget("projects", "PROJECTS", "half", "Projects: spend by project"),
+    Widget("look", "WORTH A LOOK", "half", "Worth a look: what stands out"),
+)
+WIDGET_BY_KEY = {w.key: w for w in WIDGETS}
+PINNED_WIDGET = "now"  # Home opens on its today line, so it always shows, first
+
+
+def widget_order(saved: object) -> tuple[tuple[str, bool], ...]:
+    """(widget, shown) in display order from a saved `home_widgets` list.
+
+    Known entries keep their saved order and visibility; widgets the list lacks (new
+    in this version) join at the end, shown. Malformed entries are skipped here, but
+    the caller keeps the raw list, so a newer version's widgets survive a downgrade.
+    """
+    out: list[tuple[str, bool]] = []
+    seen: set[str] = set()
+    for entry in saved if isinstance(saved, list) else ():
+        key = entry.get("widget") if isinstance(entry, dict) else None
+        if key in WIDGET_BY_KEY and key not in seen and isinstance(entry.get("show"), bool):
+            seen.add(key)
+            out.append((key, entry["show"] or key == PINNED_WIDGET))
+    out += [(w.key, True) for w in WIDGETS if w.key not in seen]
+    out.sort(key=lambda kv: kv[0] != PINNED_WIDGET)  # stable: Now first, the rest in order
+    return tuple(out)
+
+
+def save_widget_order(order: Sequence[tuple[str, bool]], saved: object) -> list[dict]:
+    """The `home_widgets` list to store: this order, then unknown entries kept as found."""
+    known = [{"widget": k, "show": bool(on)} for k, on in order]
+    keep = [
+        e
+        for e in (saved if isinstance(saved, list) else ())
+        if not (isinstance(e, dict) and e.get("widget") in WIDGET_BY_KEY)
+    ]
+    return known + keep
 
 
 @dataclass(frozen=True)
@@ -148,6 +200,7 @@ class Cockpit:
     month: float
     usual_month: float | None
     models: tuple[tuple[str, float], ...] | None  # None until the model scan ran
+    projects: tuple[tuple[str, float], ...] = ()
     outliers: tuple[Outlier, ...] = ()
     range_label: str = "all time"
     plans: tuple[PlanGauge, ...] = ()
@@ -187,6 +240,7 @@ class Box:
     bottom: int  # last line (the closing border)
     left: int
     right: int  # last column, inclusive
+    widget: str = ""  # the WIDGETS key it shows
 
 
 @dataclass(frozen=True)
@@ -701,13 +755,18 @@ def _versus(value: float, usual: float | None) -> str:
 class _Tile:
     """A framed box being built: lines without frame, with item/span offsets."""
 
-    def __init__(self, panel: int, width: int, title: str | None = None):
-        self.panel = panel
-        self.title = f"[{panel}] {title or PANELS[panel - 1]}"
+    def __init__(self, name: str, width: int, title: str | None = None):
+        self.panel = 0  # numbered by the layout, in the order the panels show
+        self.key = ""  # the widget it shows, set by the layout
+        self.heading = title or name
         self.width = width
         self.rows: list[str] = []
         self.items: list[tuple[int, int, int, str, str, str]] = []
         self.spans: list[tuple[int, int, int, str]] = []
+
+    @property
+    def title(self) -> str:
+        return f"[{self.panel}] {self.heading}"
 
     @property
     def inner(self) -> int:
@@ -861,7 +920,7 @@ def _today_tile(
     c: Cockpit, width: int, open_key: str, launch: str, cash: Callable[[float], str]
 ) -> _Tile:
     """[3] TODAY: one lane per session on a time axis, oldest start at the top."""
-    tile = _Tile(3, width)
+    tile = _Tile("TODAY", width)
     if c.lanes is None:
         tile.add("reading today's sessions…", spans=[(0, 25, "dim")])
         return tile
@@ -928,7 +987,7 @@ def _plans_tile(
     glyphs: Mapping[str, str] = HEAVY_GLYPHS,
 ) -> _Tile:
     """[2] PLANS: each subscription's 5-hour and weekly meter, stacked."""
-    tile = _Tile(2, width)
+    tile = _Tile("PLANS", width)
     gauge = max(8, tile.inner - 20)
     for vendor, note in notes:
         text = f"{vendor}  {note}"
@@ -975,64 +1034,21 @@ def _plans_tile(
     return tile
 
 
-def home_layout(
-    cockpit: Cockpit,
-    width: int,
-    glyphs: Mapping[str, str] = HEAVY_GLYPHS,
-    keys: Mapping[str, str] | None = None,
-    height: int | None = None,
-) -> HomeLayout:
-    """Lay out the cockpit; with a height, the chart and lists grow to fill it."""
-    keys = keys or {}
-    layout = _layout(cockpit, width, glyphs, keys, CHART_ROWS, SPLIT_LIMIT)
-    if height is None or len(layout.lines) >= height:
-        return layout
-    spare = height - len(layout.lines)
-    two = max(60, width) >= TWO_COLUMNS_MIN
-    # Side by side both grid rows grow; stacked, the chart takes the room.
-    grow = min(8, spare // 2 if two else spare)
-    split = SPLIT_LIMIT + (min(6, spare - grow) if two else 0)
-    return _layout(cockpit, width, glyphs, keys, CHART_ROWS + grow, split)
+@dataclass(frozen=True)
+class _Ctx:
+    keys: Mapping[str, str]
+    open_key: str
+    launch: str
+    cash: Callable[[float], str]
+    glyphs: Mapping[str, str]
+    chart_rows: int
+    split_limit: int
 
 
-def _layout(
-    cockpit: Cockpit,
-    width: int,
-    glyphs: Mapping[str, str],
-    keys: Mapping[str, str],
-    chart_rows: int,
-    split_limit: int,
-) -> HomeLayout:
-    width = max(60, width)
-    c = cockpit
-    open_key = keys.get("select", "")
-    # Subscription usage records $0: Home then shows list-price estimates, marked ~.
-    cash: Callable[[float], str] = (lambda v: "~" + money(v)) if c.estimated else money
-    lines: list[str] = []
-    items: list[HomeItem] = []
-    spans: list[Span] = []
-    boxes: list[Box] = []
-
-    def place(tiles: Sequence[_Tile], x0s: Sequence[int]) -> None:
-        height = max(len(t.rows) for t in tiles) + 2
-        rendered = [t.render(height, glyphs) for t in tiles]
-        base = len(lines)
-        for r in range(height):
-            lines.append("".join(rendered[i][r] for i in range(len(tiles))))
-        for tile, x0 in zip(tiles, x0s):
-            for row, col, length, kind, key, hint in tile.items:
-                items.append(
-                    HomeItem(base + 1 + row, x0 + 2 + col, length, kind, key, tile.panel, hint)
-                )
-            for row, col, length, role in tile.spans:
-                spans.append(Span(base + 1 + row, x0 + 2 + col, length, role))
-            spans.append(Span(base, x0 + 3, display_width(tile.title), "title"))
-            boxes.append(Box(tile.panel, base, base + height - 1, x0, x0 + tile.width - 1))
-
-    # [1] NOW: running sessions and today, with [2] PLANS beside it when there are plans.
-    plans_w = PLANS_WIDTH if (c.plans or c.plan_notes) and width >= TWO_COLUMNS_MIN else 0
-    now_title = "NOW · ~ API-equivalent estimates" if c.estimated else None
-    now = _Tile(1, width - plans_w if plans_w else width, now_title)
+def _now_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
+    """NOW: today against a usual day, then the running sessions or the last one."""
+    now = _Tile("NOW", width, "NOW · ~ API-equivalent estimates" if c.estimated else None)
+    cash, open_key, launch = ctx.cash, ctx.open_key, ctx.launch
     # Today leads NOW and is the cell Home opens on: Enter goes straight to the explorer.
     gauge_w = max(8, min(24, now.inner // 5))
     frac = (c.today / c.usual_day) if c.usual_day else 0.0
@@ -1064,7 +1080,6 @@ def _layout(
         ("explorer", c.now.date().isoformat(), f"{open_key} opens the full explorer on today"),
         spans=[(display_width(head), gauge_w, today_role)],
     )
-    launch = keys.get("launch", "")
     if c.live:
         cells = max(6, min(14, now.inner // 8))
         for live in c.live:
@@ -1135,60 +1150,191 @@ def _layout(
         now.add(text, ("session", c.last.id, hint), spans=[(0, len(idle), "dim")])
     else:
         now.add("No sessions recorded yet.", spans=[(0, 25, "dim")])
-    plans = (
-        _plans_tile(c.plans, plans_w or width, open_key, c.plan_notes, glyphs)
-        if c.plans or c.plan_notes
-        else None
-    )
-    if plans is not None and plans_w:
-        place([now, plans], [0, width - plans_w])
-    else:
-        place([now], [0])
-        if plans is not None:
-            place([plans], [0])
-    place([_today_tile(c, width, open_key, launch, cash)], [0])
+    return now
 
-    two = width >= TWO_COLUMNS_MIN
-    left_w = width // 2 if two else width
-    right_w = width - left_w if two else width
 
+def _days_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
     peak = max(c.spark, default=0.0)
-    chart = _Tile(4, left_w, f"LAST 30 DAYS · peak {cash(peak)}" if peak > 0 else None)
-    _chart(chart, c, chart_rows, keys, cash)
+    title = f"LAST 30 DAYS · peak {ctx.cash(peak)}" if peak > 0 else None
+    tile = _Tile("LAST 30 DAYS", width, title)
+    _chart(tile, c, ctx.chart_rows, ctx.keys, ctx.cash)
+    return tile
 
-    models = _Tile(5, right_w, f"MODELS · {c.range_label}")
+
+def _split_limit(ctx: _Ctx) -> int:
+    # Lists grow with spare height (home_layout), not to the chart's: a list paired
+    # with anything but the chart would otherwise stretch its partner empty.
+    return ctx.split_limit
+
+
+def _models_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
+    tile = _Tile("MODELS", width, f"MODELS · {c.range_label}")
     if c.models is None:
-        models.add("loading…", spans=[(0, 8, "dim")])
-    else:
-        _bar_rows(
-            models,
-            [(n, n.rsplit("/", 1)[-1], cost) for n, cost in c.models],
-            "model",
-            "No priced model usage.",
-            f"{open_key} opens Trends · Models",
-            limit=len(chart.rows),
-            cash=cash,
-        )
+        tile.add("loading…", spans=[(0, 8, "dim")])
+        return tile
+    _bar_rows(
+        tile,
+        [(n, n.rsplit("/", 1)[-1], cost) for n, cost in c.models],
+        "model",
+        "No priced model usage.",
+        f"{ctx.open_key} opens Trends · Models",
+        limit=_split_limit(ctx),
+        cash=ctx.cash,
+    )
+    return tile
 
-    look = _Tile(6, width)
-    if c.outliers:
-        for o in c.outliers[: max(ALERT_LIMIT, split_limit)]:
-            hint = {
-                "session": f"{open_key} opens the session",
-                "day": f"{open_key} opens that day in the explorer",
-                "model": f"{open_key} opens Trends · Models",
-                "trends": f"{open_key} opens Trends · {o.key}",
-                "note": f"{open_key} explains how to fix it",
-            }.get(o.kind, "")
-            look.add(f"! {o.text}", (o.kind, o.key, hint), spans=[(0, 1, "alert")])
-    else:
+
+def _projects_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
+    tile = _Tile("PROJECTS", width, f"PROJECTS · {c.range_label}")
+    _bar_rows(
+        tile,
+        [(p, short_path(p, 22).rsplit("/", 1)[-1] or p, cost) for p, cost in c.projects],
+        "project",
+        "No project spend.",
+        f"{ctx.open_key} opens Trends · Projects",
+        limit=_split_limit(ctx),
+        cash=ctx.cash,
+    )
+    return tile
+
+
+def _look_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
+    tile = _Tile("WORTH A LOOK", width)
+    if not c.outliers:
         msg = "Nothing unusual this week."
-        look.add(msg, spans=[(0, len(msg), "dim")])
+        tile.add(msg, spans=[(0, len(msg), "dim")])
+        return tile
+    for o in c.outliers[: max(ALERT_LIMIT, ctx.split_limit)]:
+        hint = {
+            "session": f"{ctx.open_key} opens the session",
+            "day": f"{ctx.open_key} opens that day in the explorer",
+            "model": f"{ctx.open_key} opens Trends · Models",
+            "trends": f"{ctx.open_key} opens Trends · {o.key}",
+            "note": f"{ctx.open_key} explains how to fix it",
+        }.get(o.kind, "")
+        tile.add(f"! {o.text}", (o.kind, o.key, hint), spans=[(0, 1, "alert")])
+    return tile
 
-    if two:
-        place([chart, models], [0, left_w])
-    else:
-        place([chart], [0])
-        place([models], [0])
-    place([look], [0])
+
+_BUILDERS: dict[str, Callable[[Cockpit, int, _Ctx], _Tile | None]] = {
+    "now": _now_tile,
+    "plans": lambda c, w, ctx: _plans_tile(c.plans, w, ctx.open_key, c.plan_notes, ctx.glyphs),
+    "today": lambda c, w, ctx: _today_tile(c, w, ctx.open_key, ctx.launch, ctx.cash),
+    "days": _days_tile,
+    "models": _models_tile,
+    "projects": _projects_tile,
+    "look": _look_tile,
+}
+
+
+def home_layout(
+    cockpit: Cockpit,
+    width: int,
+    glyphs: Mapping[str, str] = HEAVY_GLYPHS,
+    keys: Mapping[str, str] | None = None,
+    height: int | None = None,
+    widgets: Sequence[str] | None = None,
+) -> HomeLayout:
+    """Lay out the cockpit; with a height, the chart and lists grow to fill it.
+
+    `widgets` names the panels to show, in order (default: all of WIDGETS).
+    """
+    keys = keys or {}
+    layout = _layout(cockpit, width, glyphs, keys, CHART_ROWS, SPLIT_LIMIT, widgets)
+    if height is None or len(layout.lines) >= height:
+        return layout
+    spare = height - len(layout.lines)
+    two = max(60, width) >= TWO_COLUMNS_MIN
+    # Side by side both grid rows grow; stacked, the chart takes the room.
+    grow = min(8, spare // 2 if two else spare)
+    split = SPLIT_LIMIT + (min(6, spare - grow) if two else 0)
+    return _layout(cockpit, width, glyphs, keys, CHART_ROWS + grow, split, widgets)
+
+
+def _layout(
+    cockpit: Cockpit,
+    width: int,
+    glyphs: Mapping[str, str],
+    keys: Mapping[str, str],
+    chart_rows: int,
+    split_limit: int,
+    widgets: Sequence[str] | None = None,
+) -> HomeLayout:
+    width = max(60, width)
+    c = cockpit
+    open_key = keys.get("select", "")
+    # Subscription usage records $0: Home then shows list-price estimates, marked ~.
+    cash: Callable[[float], str] = (lambda v: "~" + money(v)) if c.estimated else money
+    lines: list[str] = []
+    items: list[HomeItem] = []
+    spans: list[Span] = []
+    boxes: list[Box] = []
+
+    def place(tiles: Sequence[_Tile], x0s: Sequence[int]) -> None:
+        height = max(len(t.rows) for t in tiles) + 2
+        rendered = [t.render(height, glyphs) for t in tiles]
+        base = len(lines)
+        for r in range(height):
+            lines.append("".join(rendered[i][r] for i in range(len(tiles))))
+        for tile, x0 in zip(tiles, x0s):
+            for row, col, length, kind, key, hint in tile.items:
+                items.append(
+                    HomeItem(base + 1 + row, x0 + 2 + col, length, kind, key, tile.panel, hint)
+                )
+            for row, col, length, role in tile.spans:
+                spans.append(Span(base + 1 + row, x0 + 2 + col, length, role))
+            spans.append(Span(base, x0 + 3, display_width(tile.title), "title"))
+            boxes.append(
+                Box(tile.panel, base, base + height - 1, x0, x0 + tile.width - 1, tile.key)
+            )
+
+    ctx = _Ctx(keys, open_key, keys.get("launch", ""), cash, glyphs, chart_rows, split_limit)
+    two = width >= TWO_COLUMNS_MIN
+    shown = [k for k in (widgets or [w.key for w in WIDGETS]) if k in WIDGET_BY_KEY]
+    shown = [PINNED_WIDGET] + [k for k in shown if k != PINNED_WIDGET]
+    panel = 0
+
+    def build(key: str, w: int) -> _Tile | None:
+        nonlocal panel
+        tile = _BUILDERS[key](c, w, ctx)
+        if tile is not None:
+            panel += 1
+            tile.panel, tile.key = panel, key
+        return tile
+
+    def has(key: str) -> bool:
+        return key != "plans" or bool(c.plans or c.plan_notes)  # no plan data, no panel
+
+    # Flow: a full widget takes a row, with a side widget right after it beside it;
+    # halves pair up two to a row; a half with no partner, or any panel on a narrow
+    # screen, takes the whole width.
+    queue = [k for k in shown if has(k)]
+    i = 0
+    while i < len(queue):
+        key, nxt = queue[i], queue[i + 1] if i + 1 < len(queue) else None
+        size = WIDGET_BY_KEY[key].size
+        partner = (
+            nxt is not None
+            and two
+            and (
+                (size == "full" and WIDGET_BY_KEY[nxt].size == "side")
+                or (size == "half" and WIDGET_BY_KEY[nxt].size == "half")
+            )
+        )
+        if partner:
+            right_w = PLANS_WIDTH if size == "full" else width - width // 2
+            first = build(key, width - right_w)
+            second = build(nxt, right_w)
+            tiles = [t for t in (first, second) if t is not None]
+            if len(tiles) == 2:
+                place(tiles, [0, width - right_w])
+            elif tiles:  # one of the pair had nothing to show: rebuild it full width
+                panel -= 1
+                place([build(key if first else nxt, width)], [0])
+            i += 2
+            continue
+        tile = build(key, width)
+        if tile is not None:
+            place([tile], [0])
+        i += 1
     return HomeLayout(tuple(lines), tuple(items), tuple(spans), tuple(boxes))
