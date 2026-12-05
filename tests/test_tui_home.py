@@ -891,14 +891,15 @@ def test_home_asks_each_unanswered_login_once_and_later_snoozes():
 
 
 def test_the_limits_prompt_shows_every_disclosure_on_an_80x20_terminal():
-    app = _limits_app({"claude": "claude_pro", "codex": "plus"})
-    app.usage_prompt = ("claude", "codex")
+    app = _limits_app({"claude": "claude_pro", "codex": "plus", "copilot": "copilot"})
+    app.usage_prompt = ("claude", "codex", "copilot")
     text = _draw(app, height=20, width=80)
     for needle in (
         "api.anthropic.com/api/oauth/usage",
         "chatgpt.com/backend-api/wham/usage",
+        "api.github.com/copilot_internal/user",
         "never stored",
-        "plan type are kept",
+        "credit counts are kept",
         "Off anytime with a on Home",
         "every 5 min",
         "Turn on",
@@ -924,9 +925,9 @@ def test_turning_limits_on_reads_in_the_background_and_a_turns_them_off():
         app._usage_job.join(2)
         app._usage_job_poll()
     assert calls == ["claude", "codex"] and app._usage_job is None
-    assert state.read_usage_choices() == {"claude": True, "codex": True}
+    assert state.read_usage_choices() == {"claude": True, "codex": True, "copilot": None}
     app.handle_key(None, ord("a"))
-    assert state.read_usage_choices() == {"claude": False, "codex": False}
+    assert state.read_usage_choices() == {"claude": False, "codex": False, "copilot": None}
     assert not app.usage_prompt
 
 
@@ -986,6 +987,31 @@ def test_limits_never_fetch_when_off_and_show_a_line_to_turn_them_on():
         app.refresh_plan_limits(manual=True)
         app._home_tick()
     assert app._usage_job is None and "Claude  a shows its limits" in _draw(app)
+
+
+def test_home_hides_copilot_without_a_meter_before_and_after_background_refresh():
+    from opentab.api import copilot_usage
+    from opentab.persistence import plan_readings
+
+    app = _limits_app({"copilot": "copilot"}, copilot="on")
+    refresh = copilot_usage.refresh
+    with (
+        patch.object(plan_readings, "latest_copilot_reading", return_value=None),
+        patch.object(copilot_usage, "due", return_value=True),
+        patch.object(
+            copilot_usage,
+            "refresh",
+            lambda: refresh(login_reader=lambda: ("github.com", "t"), fetcher=lambda _l: {}),
+        ),
+        patch.object(app, "notify") as notify,
+    ):
+        assert "Copilot" not in _draw(app)
+        app.refresh_plan_limits()
+        app._usage_job.join(2)
+        assert "Copilot" not in _draw(app)
+        app._usage_job_poll()
+        notify.assert_not_called()
+        assert "Copilot" not in _draw(app)
 
 
 def test_the_newer_chatgpt_reading_wins_between_rollout_and_endpoint():

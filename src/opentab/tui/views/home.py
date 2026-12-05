@@ -244,6 +244,9 @@ class PlanGauge:
     observed: str = ""  # age of the reading: "12m ago", "just now"
     stale: bool = False  # the reading is old enough that the meter may have moved
     hint: str = ""  # a dim line under a stale meter: how to read it live
+    month: float | None = None  # a monthly quota's percent (Copilot), when it has one
+    month_reset: str = ""
+    month_detail: str = ""  # what the percent counts: "$2.27 of $15.00 AI credits"
 
     @property
     def label(self) -> str:
@@ -586,7 +589,8 @@ def plan_gauges(report: Mapping | None, now: float) -> tuple[PlanGauge, ...]:
 
         week, approx, week_reset, week_lim = read("7d")
         short, _approx, short_reset, _short_lim = read("5h")
-        if week is None and short is None and not week_reset:
+        month, _approx, month_reset, month_lim = read("month")
+        if week is None and short is None and month is None and not (week_reset or month_reset):
             continue
         runs_out = ""
         hits = _epoch(((week_lim or {}).get("pace") or {}).get("hits_limit_at"))
@@ -595,7 +599,16 @@ def plan_gauges(report: Mapping | None, now: float) -> tuple[PlanGauge, ...]:
             when = datetime.fromtimestamp(hits)
             runs_out = f"{WEEKDAYS[when.weekday()]} {when:%H:%M}"
         tier = str(entry.get("tier") or "")
-        names = {"claude_pro": "Pro", "plus": "Plus", "pro": "Pro", "team": "Team"}
+        names = {
+            "claude_pro": "Pro",
+            "plus": "Plus",
+            "pro": "Pro",
+            "team": "Team",
+            "free": "Free",
+            "individual": "Individual",
+            "business": "Business",
+            "enterprise": "Enterprise",
+        }
         name = "Max" if tier.startswith("claude_max") else names.get(tier, "")
         name = name or str(entry.get("plan") or "plan")
         observed = _epoch(entry.get("observed_at") or (report or {}).get("observed_at"))
@@ -617,9 +630,24 @@ def plan_gauges(report: Mapping | None, now: float) -> tuple[PlanGauge, ...]:
                 vendor=str(entry.get("vendor") or ""),
                 observed="" if age.startswith("reset") else age,
                 stale=observed is not None and now - observed > PLAN_STALE_SECONDS,
+                month=month,
+                month_reset=month_reset,
+                month_detail=_month_detail((month_lim or {}).get("counts")),
             )
         )
     return tuple(out)
+
+
+def _month_detail(counts: object) -> str:
+    """ "$2.27 of $15.00 AI credits" (100 credits = $1) or "227 of 300 premium requests"."""
+    if not isinstance(counts, dict):
+        return ""
+    used, cap = counts.get("used"), counts.get("entitlement")
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (used, cap)):
+        return ""
+    if counts.get("unit") == "credits":
+        return f"{money(used / 100)} of {money(cap / 100)} AI credits"
+    return f"{used:.0f} of {cap:.0f} premium requests"
 
 
 def plan_source_note(key: str) -> str:
@@ -629,6 +657,8 @@ def plan_source_note(key: str) -> str:
         return "ChatGPT's own 5-hour and weekly meters, as Codex last logged them"
     if vendor == "Claude":
         return "Claude's own meters, from OpenTab's last stored reading (usage endpoint or tap)"
+    if vendor == "Copilot":
+        return "Copilot's monthly premium quota, from GitHub's usage endpoint"
     return "the plan's own 5-hour and weekly meters"
 
 
@@ -649,7 +679,19 @@ def demo_plans_report(now: float) -> dict:
                     },
                     {"limit": "5h", "used_pct": 38.0, "resets_at": now + 2.2 * 3600},
                 ],
-            }
+            },
+            {
+                "vendor": "Copilot",
+                "tier": "individual",
+                "limits": [
+                    {
+                        "limit": "month",
+                        "used_pct": 15.1,
+                        "resets_at": now + 12 * 86400,
+                        "counts": {"unit": "credits", "used": 227, "entitlement": 1500},
+                    }
+                ],
+            },
         ]
     }
 
@@ -753,6 +795,9 @@ def cockpit_alerts(
             )
         elif plan.short is not None and plan.short >= PLAN_WARN_PCT:
             text = f"{plan.label} 5h window at {plan.short:.0f}%, resets in {plan.short_reset}"
+            out.append(Outlier("note", f"plan:{plan.vendor}", text))
+        elif plan.month is not None and plan.month >= PLAN_WARN_PCT:
+            text = f"{plan.label} month at {plan.month:.0f}%, resets in {plan.month_reset}"
             out.append(Outlier("note", f"plan:{plan.vendor}", text))
     for harness, days, expiring in retention:
         if expiring > 0:
@@ -1058,9 +1103,10 @@ def _plans_tile(
     notes: Sequence[tuple[str, str]] = (),
     glyphs: Mapping[str, str] = HEAVY_GLYPHS,
 ) -> _Tile:
-    """[2] PLANS: each subscription's 5-hour and weekly meter, stacked."""
+    """PLANS: each subscription's 5-hour and weekly meters, or its monthly quota."""
     tile = _Tile("PLANS", width)
-    gauge = max(8, tile.inner - 20)
+    lw = 6  # the row label column: "5h", "week", "month" and a space
+    gauge = max(8, tile.inner - 21)
     for vendor, note in notes:
         text = f"{vendor}  {note}"
         tile.add(
@@ -1079,21 +1125,30 @@ def _plans_tile(
             ("note", f"plan:{plan.vendor}", f"{open_key} explains where these meters come from"),
             spans=[(0, len(plan.label), "title")],
         )
-        for label, pct, approx, reset in (
-            ("5h", plan.short, False, plan.short_reset),
-            ("week", plan.week, plan.week_approx, plan.week_reset),
-        ):
+        # A monthly quota (Copilot) has no 5-hour or weekly window: show only its row.
+        monthly = plan.month is not None or bool(plan.month_reset)
+        rows = (
+            [("month", plan.month, False, plan.month_reset)]
+            if monthly
+            else [
+                ("5h", plan.short, False, plan.short_reset),
+                ("week", plan.week, plan.week_approx, plan.week_reset),
+            ]
+        )
+        for label, pct, approx, reset in rows:
             if pct is None:
-                text = f"{label:<5}{'reset' if reset == 'reset' else '—'}"
-                tile.add(text, spans=[(5, len(text) - 5, "dim")])
+                text = f"{label:<{lw}}{'reset' if reset == 'reset' else '—'}"
+                tile.add(text, spans=[(lw, len(text) - lw, "dim")])
                 continue
             role = "alert" if pct >= 100 else "warn" if pct >= PLAN_WARN_PCT else "bar"
             if plan.stale:
                 role = "dim"  # an old reading should not shout
             mark = "~" if approx else " "
             bar, filled = track_meter(pct / 100, gauge, glyphs)
-            text = f"{label:<5}{bar} {mark}{pct:>3.0f}%  {reset:>6}"
-            tile.add(text, spans=[(5, filled, role), (5 + filled, gauge - filled, "dim")])
+            text = f"{label:<{lw}}{bar} {mark}{pct:>3.0f}%  {reset:>6}"
+            tile.add(text, spans=[(lw, filled, role), (lw + filled, gauge - filled, "dim")])
+        if monthly and plan.month_detail:
+            tile.add(" " * lw + plan.month_detail, spans=[(lw, len(plan.month_detail), "dim")])
         if plan.runs_out:
             text = f"runs out {plan.runs_out}"
             tile.add(text, spans=[(0, len(text), "alert")])
