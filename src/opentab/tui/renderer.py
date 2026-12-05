@@ -306,6 +306,7 @@ class Renderer:
         # Rebuilt each frame in content coordinates; App removes the origin once.
         # Row regions map y to start + offset; other regions carry a direct index.
         self.regions: list[tuple] = []
+        self.home_picks: tuple = ()  # the last Home frame's clickable grid cells
         # (y, x0, x1, key, target), rebuilt with regions each frame.
         self.sort_regions: list[tuple] = []
         # Draw-time trend geometry used for hit-testing and row highlights.
@@ -6260,10 +6261,14 @@ class Renderer:
             arrows = "‹ ›" if len(widget.sizes) > 1 else "   "  # resizable panels say so
             return f"{widget.label:<{label_w}}  {arrows[0]}{mark:^6}{arrows[2]}"
 
-        layout = menus.check_menu(
-            intro,
-            [(entry(slot), slot.show) for slot in draft],
+        # Thirteen panels outgrow a 24-row terminal: the list windows around the cursor.
+        layout = menus.windowed_radio_menu(
+            [StyledLine(intro, menus.MUTED), StyledLine("", menus.NORMAL)],
+            [(slot, slot.show) for slot in draft],
             self.app.home_widget_menu_index,
+            menus.option_budget(scr_h, 12),  # chrome, intro, buttons, both more-markers
+            label_formatter=entry,
+            checkboxes=True,
         )
         extra = [self._button("menu.home", "toggle", "Show/hide")]
         self.draw_modal(
@@ -7085,6 +7090,7 @@ class Renderer:
         self.app._home_size = (width, h)
         layout = self.app.home_layout(width, h)
         lines, items = layout.lines, layout.items
+        self.home_picks = layout.picks
         if items:
             self.app.home_index = max(0, min(self.app.home_index, len(items) - 1))
         sel = items[self.app.home_index] if items else None
@@ -7100,6 +7106,10 @@ class Renderer:
             "sel": curses.color_pair(7) | curses.A_BOLD,
             "pick": curses.color_pair(2) | curses.A_BOLD,  # the chart cursor's bar
         }
+        # Home's heat panels use four shades on the calendar's colour ramp.
+        for level in range(1, home_views.HEAT_LEVELS + 1):
+            scaled = max(1, -(-level * self.cal_levels // home_views.HEAT_LEVELS))
+            roles[f"heat{level}"] = self._heat_cell(scaled, self.cal_levels)[1]
         if sel is not None and sel.hint:
             self.write(stdscr, hint_y, 1, "› " + shorten(sel.hint, width - 4), curses.color_pair(4))
         frame_chars = set("┏┓┗┛━┃+|")
@@ -7124,6 +7134,9 @@ class Renderer:
                 run = list(run)
                 self.write(stdscr, ly, x, "".join(run), frame if is_frame else curses.A_NORMAL)
                 x += len(run)
+            for k, pick in enumerate(layout.picks):
+                if pick.line == index:  # before the rows: a cell inside an item line wins
+                    self.regions.append(("homepick", ly, pick.column, pick.column, k))
             for k, item in enumerate(items):
                 if item.line == index:
                     cell = at(item.column, item.length)

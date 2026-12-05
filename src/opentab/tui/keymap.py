@@ -314,7 +314,7 @@ def _ranked_trend(app: App) -> bool:
 
 
 def _home_panel_keys(app: App) -> str:
-    last = max(7, len(app.home_shown_widgets()))
+    last = min(9, max(7, len(app.home_shown_widgets())))  # past 9, Tab steps on
     labels = [app.keymap.label("home", f"panel_{i}") for i in range(1, last + 1)]
     if labels == [str(i) for i in range(1, last + 1)]:
         return f"1-{last}"
@@ -1192,6 +1192,7 @@ KEYS: tuple[Key, ...] = (
             "panel_6",
             "panel_7",
             "panel_8",
+            "panel_9",
             "next_panel",
             "prev_panel",
         ),

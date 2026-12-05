@@ -10,19 +10,19 @@ Every key below can be remapped; see [Remap any key](configuration.md#remap-any-
 ## How the views nest
 
 OpenTab opens on **Home**, a cockpit over a dashboard of numbered panels. By default
-all but Machines show, in this order; `e` on Home picks which show, their order and their
+all but Machines and the opt-in panels at the end of this list show, in this order; `e` on Home picks which show, their order and their
 size, previewing each change on Home behind it (`Space` shows or hides one, `K`/`J`
 move it, `<`/`>` make it narrower or wider where it allows: a third, half, two thirds or
 the full row; `d` restores the defaults, `Enter` keeps it). Panels fill each row in
 order; one too narrow for its share at your terminal width takes a row of its own. Now
-always shows first. Panels are numbered as they appear, and `1`–`8` jump to them.
+always shows first. Panels are numbered as they appear, and `1`–`9` jump to them (`Tab` reaches the rest).
 Home is the first tab of the explorer's strip, `Home · Time · Projects · Harnesses ·
 Machines`, under the same header: `t`, `p`, `u` and `m` (or a click) switch to a mode,
 `.` goes to the explorer where you left it and back, and `Esc` at the explorer's top
 level returns to Home.
 A panel shows only as many rows as its tile holds: `+` maximises the selected panel
 so it alone fills Home, its chart as tall as the screen and its lists complete
-(`j`/`k` scroll past the bottom). While maximised, `1`–`8` and `Tab` switch which
+(`j`/`k` scroll past the bottom). While maximised, `1`–`9` and `Tab` switch which
 panel fills the screen, and `+` or `Esc` goes back to the grid on the same cell.
 
 - **Now**: today's spend against a usual day, the burn per worked hour and
@@ -56,6 +56,26 @@ panel fills the screen, and `+` or `Esc` goes back to the grid on the same cell.
   explorer; clear it with `M`. The panel never connects. To browse cached history
   that isn't open yet, start with `opentab machines open`.
 
+The rest are off by default; turn them on with `e`. Unlike Models and Projects, they
+look at fixed windows ending today, whatever the date range:
+
+- **Calendar** (full width): the last 53 weeks of daily spend as a heat grid, Monday at
+  the top, with the total, active days and the busiest day. A narrow tile drops the
+  oldest weeks first. The line under the grid names the picked day: `Enter` there steps
+  into the grid, where `h`/`l` move a week, `j`/`k` a day, `Enter` opens the day in the
+  explorer and `Esc` steps back out. A click on a cell steps in at that day; a
+  double-click opens it. The lines below open Trends · Calendar and the busiest day.
+- **Harnesses** (⅓ width): the spend split by harness for the active range. `Enter`
+  opens that harness's sessions in Trends · Harnesses. With one harness in scope it
+  says so instead.
+- **Tokens** (⅓ width): today, 7 and 30 days. Cache hit, cache write and uncached
+  are shares of all input tokens; then total input and output tokens (output includes
+  reasoning). It fills in after the model scan.
+- **Averages** (⅓ width): the last 30 days per active day and per calendar day, the
+  median and mean session, sessions and worked time per active day.
+- **Rhythm** (½ width): spend over the last 12 weeks by weekday and the hour a
+  session started. A session's whole cost counts at its start hour.
+
 When nothing in scope has a recorded cost (subscription usage) and `$` is off, Home
 shows API-equivalent estimates marked `~` instead of a screen of `$0.00`.
 
@@ -68,8 +88,10 @@ each Claude Code, Codex or GitHub Copilot login it finds (Turn on, Remind me lat
 thanks), then reads them when Home opens, every 5 minutes while Home is open, and on
 `r`. `a` on Home turns them on or off ([what it sends](privacy.md#live-plan-limits)).
 
-`j`/`k` move between cells, `1`-`6` or `Tab` / `Shift-Tab` jump between panels, and
-`h`/`l` walk the chart's days or cross to the other tile column. The line under the
+`j`/`k` move between cells, `1`-`9` or `Tab` / `Shift-Tab` jump between panels, and
+`h`/`l` cross to the other tile column. The 30-day chart and the calendar are grids
+you step into: `Enter` on the chart's day line lets `h`/`l` walk its days, `Enter`
+again opens the day and `Esc` steps back out. The line under the
 tiles says what `Enter` opens; `Esc` from there comes back to Home. `L` resumes a
 session. Home is the top level: `Enter` on the today line opens the explorer's time
 view on today, whatever Home was opened over, while `.` goes back to where you were.

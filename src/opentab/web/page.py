@@ -375,6 +375,14 @@ body.on-home #app,body.on-home #foot{display:none}
 .hm-cell.on{background:var(--panel2);box-shadow:inset 2px 0 0 var(--accent)}
 .hm-title{flex:1;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 .hm-machine .hm-title{min-width:0}
+/* Columns shrink rather than clip, so the newest week and the last hour always show. */
+.hm-heat{display:grid;grid-template-columns:30px;grid-template-rows:14px repeat(7,11px);grid-auto-flow:column;grid-auto-columns:minmax(3px,11px);gap:2px;margin:2px 6px 6px;font-size:10px;color:var(--ink2)}
+.hm-heat.wide{grid-auto-columns:minmax(4px,1fr)}
+.hm-heat span{white-space:nowrap;line-height:11px;overflow:visible}
+.hm-heat i{display:block;border-radius:2px}
+.hm-label{flex:none;width:118px;overflow:hidden;text-overflow:ellipsis}
+.hm-cols .hm-num{min-width:0;flex:1 1 0}
+.hm-heat i[data-day]{cursor:pointer}
 .hm-machine .hm-dim{flex:none}
 .hm-name{width:40%;overflow:hidden;text-overflow:ellipsis}
 .hm-num{font-variant-numeric:tabular-nums;color:var(--ink);min-width:78px;text-align:right}
@@ -4373,12 +4381,15 @@ function renderTrends() {
 // Cost-mode figures are computed here from the payload, so `$` re-prices them in
 // place; live context, plan meters and retention come precomputed in DATA.home.
 const HOME_DATA = Object.assign({ live: {}, plans: [], retention: [], lanes: [], widgets: null, machines: [] }, DATA.home || {});
-const HOME = { open: false, index: 0, day: 29, retHash: null, zoom: null, shown: [] };
+// focus: 'chart' once Enter stepped into the chart; only then do h/l walk its days.
+const HOME = { open: false, index: 0, day: 29, retHash: null, zoom: null, shown: [], focus: '' };
 const H_WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 // Home's widgets at their default sizes (views.home.WIDGETS); the payload carries the
 // shown ones as [widget, size] in the order and sizes chosen with e in the terminal app.
 const H_DEFAULT = [['now', 'full'], ['plans', 'side'], ['today', 'full'], ['days', '2/3'], ['models', '1/3'], ['projects', '1/3'], ['look', '2/3']];
 const H_SIZES = { full: 6, '2/3': 4, '1/2': 3, '1/3': 2 };
+const H_EXTRA = ['machines', 'calendar', 'harnesses', 'tokens', 'averages', 'rhythm'];  // off by default
+const H_FIXED = { calendarWeeks: 53, averageDays: 30, rhythmDays: 84, heatLevels: 4 };
 const H_LIMITS = { laneLimit: 6, laneGap: 1800, laneDormant: 7200, laneMinSpan: 3600, liveMinutes: 20, sessionRatio: 3, sessionMinCost: 1, baselineMin: 0.25, minHistory: 5,
   ratioCap: 20, dayRatio: 2.5, shareJump: 0.25, modelMinCost: 1, paceRatio: 1.3 };
 const isoDay = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
@@ -4509,7 +4520,7 @@ function homeDigest(ws, now) {
   const todays = ws.filter(w => (w.date || '').slice(0, 10) === today);
   const worked = todays.reduce((a, w) => a + (w.dur || 0), 0);
   return Object.assign(win, {
-    today_: today, live, last: newest[0] || null, pace,
+    today_: today, live, last: newest[0] || null, pace, daily, costOf,
     burn: worked >= 60 ? todays.reduce((a, w) => a + costOf(w), 0) / (worked / 3600) : null,
     cacheHit: cacheToday.hit,
     est, cash,
@@ -4564,6 +4575,50 @@ function homeLaneSegs(t, p, live, end) {
 function homeMeter(frac, cls) {
   return h('span', { class: 'hm-meter' + (cls ? ' ' + cls : '') }, h('i', { style: 'width:' + Math.max(0, Math.min(100, frac * 100)) + '%' }));
 }
+// Four log-scaled shades against the peak, as views.home.heat_level (TUI: heat1..heat4).
+function homeHeatFill(v, peak) {
+  const n = H_FIXED.heatLevels;
+  const level = v <= 0 || peak <= 0 ? 0 : v >= peak ? n : Math.max(1, Math.min(n, Math.ceil(Math.log1p(v) / Math.log1p(peak) * n)));
+  return TH.heat[Math.round(level * (TH.heat.length - 1) / n)];
+}
+// The opt-in panels look at fixed windows ending today, like the 30-day chart.
+function homeTokens(ws, today) {
+  return [['today', 1], ['7 days', 7], ['30 days', 30]].map(([label, n]) => {
+    const first = addDays(today, 1 - n), t = { label, uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+    for (const w of ws) {
+      const day = (w.date || '').slice(0, 10);
+      if (day < first || day > today) continue;
+      for (const r of (DATA.models[w.id] || [])) {
+        t.uncached += r.input; t.cacheRead += r.cacheRead; t.cacheWrite += r.cacheWrite;
+        t.output += r.output + (r.reasoning || 0);  // reasoning is billed as output
+      }
+    }
+    t.total = t.uncached + t.cacheRead + t.cacheWrite;
+    return t;
+  });
+}
+function homeAverages(ws, costOf, today) {
+  const n = H_FIXED.averageDays, first = addDays(today, 1 - n);
+  const inside = ws.filter(w => { const d = (w.date || '').slice(0, 10); return d >= first && d <= today; });
+  const costs = inside.map(costOf), worked = inside.map(w => w.dur).filter(v => v != null);
+  return { days: n, active: new Set(inside.map(w => w.date.slice(0, 10))).size, sessions: inside.length,
+    spend: costs.reduce((a, v) => a + v, 0), median: homeMedian(costs),
+    worked: worked.length ? worked.reduce((a, v) => a + v, 0) : null };
+}
+function homeRhythm(ws, costOf, today) {
+  const grid = H_WEEKDAYS.map(() => new Array(24).fill(0)), first = addDays(today, 1 - H_FIXED.rhythmDays);
+  for (const w of ws) {
+    const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{2})/.exec(w.date || '');
+    if (!m || m[1] < first || m[1] > today) continue;
+    grid[(new Date(m[1] + 'T12:00:00').getDay() + 6) % 7][+m[2]] += costOf(w);
+  }
+  return grid;
+}
+function homeShare(part, whole) {
+  if (whole <= 0) return '—';
+  const f = part / whole;
+  return f > 0 && f < 0.005 ? '<1%' : Math.round(f * 100) + '%';
+}
 function homeMachineStatus(machine, now) {
   return machine.pulled_at == null ? machine.status
     : 'pulled ' + relAge(new Date(machine.pulled_at * 1000).toISOString(), now);
@@ -4584,7 +4639,9 @@ function homeGo(cell) {
   else if (cell.kind === 'model' || cell.kind === 'project') {
     openTrends(); TRENDS.tab = cell.kind === 'model' ? 'Models' : 'Projects';
     TRENDS.drill = { kind: cell.kind, key: cell.key }; renderTrends();
-  } else if (cell.kind === 'note') {
+  } else if (cell.kind === 'harness') {
+    openTrends(); TRENDS.tab = 'Harnesses'; TRENDS.drill = { kind: 'source', key: cell.key }; renderTrends();
+  } else if (cell.kind === 'info') return; else if (cell.kind === 'note') {
     const host = document.getElementById('home-hint');
     if (host) host.textContent = cell.key.startsWith('retention:')
       ? 'Keep Claude Code history: set "cleanupPeriodDays" in ~/.claude/settings.json'
@@ -4628,7 +4685,7 @@ function renderHome() {
   host.hidden = false; host.textContent = '';
   const now = homeNow(), d = homeDigest(W, now), cash = d.cash, costOf = d.est ? (w => w.api) : cost;
   // Panels show in the saved order, numbered as they show; PLANS only with plan data.
-  const known = new Set([...H_DEFAULT.map(([k]) => k), 'machines']);
+  const known = new Set([...H_DEFAULT.map(([k]) => k), ...H_EXTRA]);
   const shown = (HOME_DATA.widgets || H_DEFAULT).filter(([k]) => known.has(k) && (k !== 'plans' || HOME_DATA.plans.length));
   const P = {};
   shown.forEach(([k], i) => { P[k] = i + 1; });
@@ -4748,7 +4805,8 @@ function renderHome() {
   }
   const dayIso = addDays(d.today_, HOME.day - 29), dayVal = d.spark[HOME.day];
   const chartRows = [bars, h('div', { class: 'hm-axis' }, h('span', null, addDays(d.today_, -29).slice(5)), h('span', null, 'today')),
-    cell(P.days, 'chartday', dayIso, 'Enter opens ' + dayIso + ' in the explorer · h/l walk the days',
+    cell(P.days, 'chartday', dayIso, HOME.focus === 'chart' ? 'h/l walk the days · Enter opens ' + dayIso + ' · Esc leaves the chart'
+      : 'Enter steps into the chart to pick a day',
       h('span', { class: 'hm-sel' }, homeWeekday(dayIso) + ' ' + dayIso.slice(5)), h('span', { class: 'hm-num' }, cash(dayVal)),
       h('span', { class: 'hm-dim' }, d.usualDay ? homeVersus(dayVal, d.usualDay) : '')),
     cell(P.days, 'trends', 'Weekly', 'Enter opens Trends · Weekly', h('span', null, 'week'), h('span', { class: 'hm-num' }, cash(d.week)), h('span', { class: 'hm-dim' }, homeVersus(d.week, d.usualWeek))),
@@ -4767,6 +4825,98 @@ function renderHome() {
     { session: 'Enter opens the session', day: 'Enter opens that day in the explorer', model: 'Enter opens Trends · Models',
       trends: 'Enter opens Trends · ' + o.key, note: 'Enter explains how to fix it' }[o.kind] || '',
     h('span', { class: 'hm-alert' }, '!'), h('span', null, o.text))) : [h('div', { class: 'hm-dim' }, 'Nothing unusual this week.')];
+  // Opt-in panels: a year of days, harnesses, the token mix, averages, weekly rhythm.
+  const heatGrid = (cols, label, row, wide) => {
+    // cols: [[header, [value or null] x7, [date or null] x7]], one per column.
+    const peak = Math.max(0, ...cols.flatMap(c => c[1].filter(v => v != null)));
+    const grid = h('div', { class: 'hm-heat' + (wide ? ' wide' : '') }, h('span'), ...H_WEEKDAYS.map(row));
+    cols.forEach(([head, vals, keys], col) => {
+      grid.appendChild(h('span', null, head));
+      vals.forEach((v, i) => {
+        if (v == null) { grid.appendChild(h('i')); return; }
+        const el = h('i', { style: 'background:' + homeHeatFill(v, peak) });
+        bindTip(el, label(i, keys ? keys[i] : null, v, col));
+        if (keys && keys[i]) {
+          el.dataset.day = keys[i];
+          el.onclick = e => { e.stopPropagation(); homeGo({ kind: 'day', key: keys[i] }); };
+        }
+        grid.appendChild(el);
+      });
+    });
+    return grid;
+  };
+  const calRows = () => {
+    const today = new Date(d.today_ + 'T12:00:00'), weeks = H_FIXED.calendarWeeks;
+    const start = addDays(d.today_, -(((today.getDay() + 6) % 7) + 7 * (weeks - 1)));
+    const cols = [];
+    let total = 0, active = 0, best = null, lastMonth = null;
+    for (let wk = 0; wk < weeks; wk++) {
+      const vals = [], keys = [];
+      for (let i = 0; i < 7; i++) {
+        const day = addDays(start, wk * 7 + i);
+        if (day > d.today_) { vals.push(null); keys.push(null); continue; }
+        const v = d.daily.get(day) || 0;
+        vals.push(v); keys.push(day); total += v;
+        if (v > 0) active++;
+        if (v > 0 && (!best || v > best[1])) best = [day, v];
+      }
+      const month = addDays(start, wk * 7).slice(5, 7);
+      cols.push([month !== lastMonth ? MN[+month - 1] : '', vals, keys]);
+      lastMonth = month;
+    }
+    const rows = [heatGrid(cols, (i, day, v) => homeWeekday(day) + ' ' + day + '\n' + cash(v), w => h('span', null, w), false)];
+    if (total <= 0) rows.push(cell(P.calendar, 'trends', 'Calendar', 'Enter opens Trends · Calendar', h('span', { class: 'hm-dim' }, 'No spend in this window.')));
+    else {
+      rows.push(cell(P.calendar, 'trends', 'Calendar', 'Enter opens Trends · Calendar',
+        h('span', { class: 'hm-num' }, cash(total)), h('span', { class: 'hm-dim' }, active + ' active days · ' + cash(total / Math.max(1, active)) + ' a day')));
+      rows.push(cell(P.calendar, 'day', best[0], 'Enter opens that day in the explorer',
+        h('span', { class: 'hm-dim' }, 'busiest'), h('span', null, homeWeekday(best[0]) + ' ' + best[0]), h('span', { class: 'hm-num' }, cash(best[1]))));
+    }
+    return [total, rows];
+  };
+  const [calTotal, calendarRows] = P.calendar ? calRows() : [0, []];
+  const harnessRows = () => {
+    const names = [...new Set(W.map(w => w.source || META.source))];
+    if (names.length <= 1) return [h('div', { class: 'hm-dim' }, 'Only ' + (names[0] || META.source) + ' in scope.')];
+    const totals = [...groupBy(W, w => w.source || META.source)].map(([n, g]) => [n, g.reduce((a, w) => a + costOf(w), 0)])
+      .filter(r => r[1] > 0).sort((a, b) => b[1] - a[1]);
+    return split(P.harnesses, 'harness', totals, k => k, 'Enter opens Trends · Harnesses');
+  };
+  const tokenRows = () => {
+    const ts = homeTokens(W, d.today_), hint = 'Enter opens Trends · Summary, with the token economics';
+    const line = (name, f) => {
+      const row = cell(P.tokens, 'trends', 'Summary', hint, h('span', { class: 'hm-label hm-dim' }, name),
+        ...ts.map(t => h('span', { class: 'hm-num' }, f(t))));
+      row.classList.add('hm-cols');
+      return row;
+    };
+    return [h('div', { class: 'hm-plan hm-cols' }, h('span', { class: 'hm-label' }), ...ts.map(t => h('span', { class: 'hm-num hm-dim' }, t.label))),
+      line('cache hit', t => homeShare(t.cacheRead, t.total)), line('cache write', t => homeShare(t.cacheWrite, t.total)),
+      line('uncached', t => homeShare(t.uncached, t.total)), line('total input', t => hTok(t.total) || '0'), line('output', t => hTok(t.output) || '0')];
+  };
+  const averageRows = () => {
+    const a = homeAverages(W, costOf, d.today_), hint = 'Enter opens Trends · Summary';
+    if (!a.sessions) return [h('div', { class: 'hm-dim' }, 'No sessions in the last ' + a.days + ' days.')];
+    const line = (name, value, detail) => cell(P.averages, 'trends', 'Summary', hint, h('span', { class: 'hm-label hm-dim' }, name),
+      h('span', { class: 'hm-num' }, value), h('span', { class: 'hm-title hm-dim' }, detail || ''));
+    return [line('per active day', cash(a.spend / a.active), a.active + ' of ' + a.days + ' days'), line('per day', cash(a.spend / a.days)),
+      line('median session', cash(a.median || 0)), line('mean session', cash(a.spend / a.sessions)),
+      line('sessions', (a.sessions / a.active).toFixed(1), 'per active day'),
+      a.worked != null ? line('worked', hDur(a.worked / a.active), 'per active day') : null];
+  };
+  const rhythmRows = () => {
+    const grid = homeRhythm(W, costOf, d.today_);
+    const cols = Array.from({ length: 24 }, (_, hr) => [hr % 6 ? '' : String(hr).padStart(2, '0'), grid.map(row => row[hr]), null]);
+    const rows = [heatGrid(cols, (i, _k, v, hr) => H_WEEKDAYS[i] + ' ' + String(hr).padStart(2, '0') + 'h\n' + cash(v), w => h('span', null, w), true)];
+    let best = [0, 0], total = 0;
+    grid.forEach((row, dd) => row.forEach((v, hr) => { total += v; if (v > grid[best[0]][best[1]]) best = [dd, hr]; }));
+    const hint = 'A session counts at the hour it started, its whole cost in that cell';
+    rows.push(cell(P.rhythm, 'info', 'rhythm', hint, total > 0
+      ? [h('span', { class: 'hm-dim' }, 'busiest'), h('span', null, H_WEEKDAYS[best[0]] + ' ' + String(best[1]).padStart(2, '0') + 'h'),
+        h('span', { class: 'hm-num' }, cash(grid[best[0]][best[1]])), h('span', { class: 'hm-title hm-dim' }, 'of ' + cash(total))]
+      : h('span', { class: 'hm-dim' }, 'No spend in these weeks.')));
+    return rows;
+  };
   const tiles = {
     now: () => tile(P.now, d.est ? 'NOW · ~ API-equivalent estimates' : 'NOW', ...nowRows),
     plans: () => tile(P.plans, 'PLANS', ...HOME_DATA.plans.flatMap(p => [
@@ -4798,13 +4948,18 @@ function renderHome() {
         row.classList.add('hm-machine');
         return row;
       }) : [h('div', { class: 'hm-dim' }, 'No machine history.')])),
+    calendar: () => tile(P.calendar, 'CALENDAR · ' + H_FIXED.calendarWeeks + ' weeks' + (calTotal > 0 ? ' · ' + cash(calTotal) : ''), ...calendarRows),
+    harnesses: () => tile(P.harnesses, 'HARNESSES · ' + rangeLabel(), ...harnessRows()),
+    tokens: () => tile(P.tokens, 'TOKENS', ...(Object.keys(DATA.models || {}).length || !W.length ? tokenRows() : [h('div', { class: 'hm-dim' }, 'No token detail.')])),
+    averages: () => tile(P.averages, 'AVERAGES · last ' + H_FIXED.averageDays + ' days', ...averageRows()),
+    rhythm: () => tile(P.rhythm, 'RHYTHM · ' + (H_FIXED.rhythmDays / 7) + ' weeks', ...rhythmRows()),
   };
   const panel = h('div', { class: 'hm-panel' + (Z ? ' hm-zoom' : '') },
     // The explorer's mode switch with Home first, as in its sidebar (TUI: the strip).
     h('div', { class: 'mode hm-tabs' }, h('button', { class: 'on' }, 'Home'),
       ...BROWSE_TABS.map(([mode, label]) => h('button', { onclick: () => { closeHome(); setBrowse(mode); } }, label))),
     h('div', { class: 'tr-head' }, h('h3', null, 'Home · ' + rangeLabel()),
-      h('span', { class: 'tr-note' }, 'j/k move · h/l days & columns · 1-' + shown.length + ' / tab panels · + maximise · enter open · . explorer')),
+      h('span', { class: 'tr-note' }, 'j/k move · h/l days & columns · 1-' + Math.min(9, shown.length) + ' / tab panels · + maximise · enter open · . explorer')),
     ...(Z ? homeRows([[Z, 'full']], tiles) : homeRows(shown, tiles)),
     h('div', { id: 'home-hint', class: 'hm-hint' }));
   panel.addEventListener('click', e => e.stopPropagation());
@@ -4853,6 +5008,15 @@ function homeZoom(widget) {
 }
 function homeKey(e) {
   const cells = HOME.cells || [], cur = cells[HOME.index];
+  if (HOME.focus === 'chart') {
+    // Stepped into the chart (TUI: home_focus): h/l walk, Enter opens, Esc steps out;
+    // any other key leaves the chart and does what it does on Home.
+    const step = { h: -1, ArrowLeft: -1, l: 1, ArrowRight: 1 }[e.key];
+    if (step) { HOME.day = Math.max(0, Math.min(29, HOME.day + step)); renderHome(); return true; }
+    HOME.focus = '';
+    if (e.key === 'Escape') { renderHome(); return true; }
+    if (e.key === 'Enter') { if (cur) homeGo(cur); return true; }
+  }
   if (e.key === '+') { if (HOME.zoom) homeZoom(null); else if (cur) homeZoom(HOME.shown[cur.panel - 1]); }
   else if (e.key === 'Escape' && HOME.zoom) homeZoom(null);
   else if (HOME.zoom && /^[1-9]$/.test(e.key)) { if (HOME.shown[+e.key - 1]) homeZoom(HOME.shown[+e.key - 1]); }
@@ -4864,10 +5028,7 @@ function homeKey(e) {
   else if (e.key === 'j' || e.key === 'ArrowDown') { HOME.index++; paintHomeCursor(); }
   else if (e.key === 'k' || e.key === 'ArrowUp') { HOME.index--; paintHomeCursor(); }
   else if (e.key === 'h' || e.key === 'ArrowLeft' || e.key === 'l' || e.key === 'ArrowRight') {
-    const step = (e.key === 'h' || e.key === 'ArrowLeft') ? -1 : 1;
-    // Only the chart's own row walks its days (TUI: chartday); a day outlier hops.
-    if (cur && cur.kind === 'chartday' && HOME.day + step >= 0 && HOME.day + step <= 29) { HOME.day += step; renderHome(); }
-    else homeHop(step > 0);
+    homeHop(e.key === 'l' || e.key === 'ArrowRight');  // the chart walks only once stepped in
   } else if (/^[1-9]$/.test(e.key)) {
     const i = cells.findIndex(c => c.panel === +e.key);
     if (i >= 0) { HOME.index = i; paintHomeCursor(); }
@@ -4877,7 +5038,10 @@ function homeKey(e) {
       const pos = panels.indexOf(cur.panel), next = panels[(pos + (e.shiftKey ? -1 : 1) + panels.length) % panels.length];
       HOME.index = cells.findIndex(c => c.panel === next); paintHomeCursor();
     }
-  } else if (e.key === 'Enter') { if (cur) homeGo(cur); }
+  } else if (e.key === 'Enter') {
+    if (cur && cur.kind === 'chartday') { HOME.focus = 'chart'; renderHome(); }  // step in
+    else if (cur) homeGo(cur);
+  }
   else if (e.key === 'T') openTrends();
   else if (e.key === 'P') openPrices();
   else if (e.key === 'C') openTheme();

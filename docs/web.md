@@ -19,7 +19,7 @@ work.
 The browser opens on the same Home as the terminal app: Now, Plans, the 30-day
 chart with its day cursor, today's session lanes, models, projects and **Worth a look**,
 in the panels, order and sizes chosen with `e` in the terminal app, with the same keys
-(`j`/`k`, `1`–`8`, `Tab`, `h`/`l`, `Enter`, `.`, and `+`/`Esc` to maximise a panel
+(`j`/`k`, `1`–`9`, `Tab`, `h`/`l`, `Enter`, `.`, and `+`/`Esc` to maximise a panel
 and restore the grid). Home takes the explorer's place under its header, and **Home**
 is the first button of the explorer's Time/Projects/Harnesses/Machines switch on both
 sides. Home is the top level: `Enter` on the today line goes to the explorer's top
@@ -32,6 +32,11 @@ The opt-in **Machines** panel opens the selected machine's existing explorer vie
 Served live, it also shows saved or cached machines whose history isn't open, without
 connecting or exposing connection details. Saved HTML only shows machines already
 in the report; demo omits the additional roster and exact pull ages.
+
+The other opt-in panels (Calendar, Harnesses, Tokens, Averages, Rhythm) are computed in
+the page from the sessions and model rows it already carries, so `$` re-prices them
+too. A calendar or rhythm cell shows its value on hover, and a click on a calendar day
+opens it in the explorer.
 
 ## Served live
 

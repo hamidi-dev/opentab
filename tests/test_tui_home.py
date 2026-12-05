@@ -15,6 +15,7 @@ from tests._support import FakeScreen, _model_row, app_with, fleet_app, screen_t
 
 NOW = datetime(2026, 6, 20, 15, 0, 0)
 TODAY = NOW.date()
+OPT_IN = ("calendar", "harnesses", "tokens", "averages", "rhythm")  # off by default
 
 
 def _session(sid, when, cost=1.0, title=None, worked=None):
@@ -257,8 +258,9 @@ def test_widget_order_keeps_saved_order_pins_now_and_adds_new_widgets():
     order = home_views.widget_order(saved)
     assert order[:3] == (("now", True, "full"), ("look", True, "1/2"), ("models", False, "1/3"))
     assert {slot.key for slot in order} == set(home_views.WIDGET_BY_KEY)  # the rest join
-    assert order[-1] == ("machines", False, "1/3")
-    assert all(slot.show for slot in home_views.widget_order([]) if slot.key != "machines")
+    assert order[-1] == ("rhythm", False, "1/2")  # the opt-in panels join hidden, at the end
+    hidden = {"machines", *OPT_IN}
+    assert all(slot.show for slot in home_views.widget_order([]) if slot.key not in hidden)
     kept = home_views.save_widget_order(order, saved)
     assert {"widget": "from-the-future", "show": True} in kept and "garbage" in kept
     assert home_views.widget_order(kept) == order
@@ -418,16 +420,18 @@ def test_picker_resizes_within_each_widgets_sizes_and_previews_it():
     app.handle_key(None, ord(">"))  # Now has one size
     assert app.home_widget_draft[0].size == "full"
     app.handle_key(None, ord("G"))
-    assert app.home_widget_draft[-1].key == "machines"
-    app.handle_key(None, ord("k"))
-    assert app.home_widget_draft[-2].key == "look"
+    assert app.home_widget_draft[-1].key == OPT_IN[-1]
+    look = [slot.key for slot in app.home_widget_draft].index("look")
+    for _ in range(len(app.home_widget_draft) - 1 - look):
+        app.handle_key(None, ord("k"))
+    assert app.home_widget_draft[look].key == "look"
     app.handle_key(None, ord("<"))
-    assert app.home_widget_draft[-2].size == "1/2"
+    assert app.home_widget_draft[look].size == "1/2"
     app.handle_key(None, ord("<"))  # Worth a look stops at half
-    assert app.home_widget_draft[-2].size == "1/2"
+    assert app.home_widget_draft[look].size == "1/2"
     app.handle_key(None, ord(">"))
     app.handle_key(None, ord(">"))
-    assert app.home_widget_draft[-2].size == "full"
+    assert app.home_widget_draft[look].size == "full"
     look = next(b for b in app.home_layout(150, 60).boxes if b.widget == "look")
     assert (look.left, look.right) == (0, 149)  # the preview already lays it out full
     assert "‹ full ›" in _draw(app, 60, 150)
@@ -564,7 +568,9 @@ def test_a_day_opened_from_home_returns_with_the_cursor_kept():
     _draw(app)
     index = next(i for i, it in enumerate(app.home_items()) if it.kind == "chartday")
     app.home_index = index
-    app.handle_key(None, 10)
+    app.handle_key(None, 10)  # steps into the chart
+    assert app.home and app.home_focus == "chart"
+    app.handle_key(None, 10)  # opens the picked day
     assert app.view == "zoom" and not app.home
     app.handle_key(None, 27)
     assert app.home and app.home_index == index
@@ -897,7 +903,12 @@ def test_layout_numbers_the_panels_and_hints_every_cell():
     assert {item.panel for item in layout.items} >= {1, 2, 4, 5, 6}  # TODAY waits for lanes
     assert all(item.hint.startswith("Enter") for item in layout.items)
     day = next(item for item in layout.items if item.kind == "chartday")
-    assert day.panel == 4 and day.key == TODAY.isoformat() and "h/l walk the days" in day.hint
+    assert day.panel == 4 and day.key == TODAY.isoformat() and "steps into the chart" in day.hint
+    inside = home_views.home_layout(
+        _cockpit(plans=_demo_plans(), focus="chart"), 140, keys={"select": "Enter", "days": "h/l"}
+    )
+    day = next(item for item in inside.items if item.kind == "chartday")
+    assert "h/l walk the days" in day.hint and "leaves the chart" in day.hint
 
 
 def test_panel_keys_jump_and_h_l_walk_the_chart_days():
@@ -905,6 +916,10 @@ def test_panel_keys_jump_and_h_l_walk_the_chart_days():
     _draw(app)
     app.handle_key(None, ord("3"))  # no plan data: TODAY is 2, the chart 3
     assert app.home_selected().panel == 3 and app.home_selected().kind == "chartday"
+    app.handle_key(None, ord("h"))  # not stepped in: h hops, the chart keeps today
+    assert app.home_chart_day == home_views.CHART_DAYS - 1
+    app.handle_key(None, ord("3"))
+    app.handle_key(None, 10)  # step into the chart
     app.handle_key(None, ord("h"))
     app.handle_key(None, ord("h"))
     assert app.home_selected().key == (date.today() - timedelta(days=2)).isoformat()
@@ -1586,3 +1601,240 @@ def test_a_bad_start_line_ranks_below_every_other_startup_notice():
             app.notify(queued, "error")
         _start_notice(app, "config: start = nowhere", notes_ok=notes_ok, other_hint=other)
         assert ("start = nowhere" in app.notice) == shown, (notes_ok, other, queued)
+
+
+# --- opt-in panels: calendar, harnesses, tokens, averages, rhythm --------------------
+
+
+def test_opt_in_panels_join_hidden_and_keep_a_saved_choice():
+    order = home_views.widget_order([])
+    assert [s.key for s in order if not s.show] == ["machines", *OPT_IN]
+    saved = [{"widget": "rhythm", "show": True, "size": "1/2"}]
+    assert home_views.widget_order(saved)[1] == home_views.Slot("rhythm", True, "1/2")
+
+
+def test_calendar_days_run_from_a_monday_a_year_back_to_today():
+    daily = {TODAY.isoformat(): 3.0, (TODAY - timedelta(days=400)).isoformat(): 9.0}
+    days = home_views.calendar_days(daily, TODAY)
+    start = TODAY - timedelta(days=len(days) - 1)
+    assert start.weekday() == 0 and (TODAY - start).days // 7 == home_views.CALENDAR_WEEKS - 1
+    assert days[-1] == 3.0 and sum(days) == 3.0  # older than the window stays out
+
+
+def test_harness_tokens_averages_and_rhythm_helpers():
+    s = [
+        home_views.HomeSession("a", f"{TODAY} 09:10:00", "", 3.0, "", "a", 600.0, "Codex"),
+        home_views.HomeSession("b", f"{TODAY} 09:50:00", "", 1.0, "", "b", None, "Claude Code"),
+        home_views.HomeSession("c", f"{TODAY - timedelta(days=40)} 22:00:00", "", 5.0, "", "c"),
+    ]
+    assert home_views.harness_spend(s) == (("unknown", 5.0), ("Codex", 3.0), ("Claude Code", 1.0))
+    avg = home_views.range_averages(s, TODAY)
+    assert (avg.active_days, avg.sessions, avg.spend, avg.median_session) == (1, 2, 4.0, 2.0)
+    assert avg.worked_seconds == 600.0  # sessions without working time stay out of it
+    grid = home_views.week_rhythm(s, TODAY)
+    assert grid[TODAY.weekday()][9] == 4.0  # both start in the 9 o'clock hour
+    assert sum(map(sum, home_views.week_rhythm(s, TODAY, days=30))) == 4.0  # c is too old
+    per_day = {
+        TODAY.isoformat(): (10, 80, 10, 5),
+        (TODAY - timedelta(days=3)).isoformat(): (0, 100, 0, 1),
+    }
+    today, week, month = home_views.token_windows(per_day, TODAY)
+    assert (today.total_input, today.cache_read, week.total_input, week.output, month.output) == (
+        100,
+        80,
+        200,
+        6,
+        6,
+    )
+
+
+def _opt_in_cockpit(**over):
+    sessions = [
+        home_views.HomeSession(
+            f"s{i}",
+            f"{TODAY - timedelta(days=i)} 1{i % 10}:00:00",
+            "",
+            2.0 + i,
+            "",
+            f"s{i}",
+            900.0,
+            ("Codex", "Claude Code")[i % 2],
+        )
+        for i in range(20)
+    ]
+    daily = home_views.daily_spend(sessions)
+    per_day = {TODAY.isoformat(): (5, 900, 95, 40)}
+    base = dict(
+        calendar=home_views.calendar_days(daily, TODAY),
+        harnesses=home_views.harness_spend(sessions),
+        tokens=home_views.token_windows(per_day, TODAY),
+        averages=home_views.range_averages(sessions, TODAY),
+        rhythm=home_views.week_rhythm(sessions, TODAY),
+    )
+    base.update(over)
+    return _cockpit(**base)
+
+
+def test_opt_in_panels_draw_their_heat_grids_tables_and_destinations():
+    widgets = [
+        ("now", "full"),
+        ("calendar", "2/3"),
+        ("averages", "1/3"),
+        ("harnesses", "1/3"),
+        ("tokens", "1/3"),
+        ("rhythm", "1/3"),
+    ]
+    layout = home_views.home_layout(
+        _opt_in_cockpit(), 130, widgets=widgets, keys={"select": "Enter"}
+    )
+    text = "\n".join(layout.lines)
+    for title in (
+        "CALENDAR · 39 weeks",
+        "AVERAGES · last 30 days",
+        "HARNESSES",
+        "TOKENS",
+        "RHYTHM · 12 weeks",
+    ):
+        assert title in text, title
+    assert "cache hit         90%" in text and "median session" in text
+    assert any(sp.role.startswith("heat") for sp in layout.spans)
+    targets = {(it.kind, it.key) for it in layout.items}
+    assert {
+        ("trends", "Calendar"),
+        ("trends", "Summary"),
+        ("harness", "Codex"),
+        ("info", "rhythm"),
+    } <= targets
+    busiest = next(it for it in layout.items if it.kind == "day")
+    assert busiest.key == (TODAY - timedelta(days=19)).isoformat()  # the priciest session's day
+    assert all(display_width(line) == 130 for line in layout.lines)
+
+
+def test_a_narrow_calendar_drops_old_weeks_and_keeps_today():
+    layout = home_views.home_layout(_opt_in_cockpit(), 60, widgets=[("calendar", "full")])
+    rows = [line for line in layout.lines if line[2:5] in home_views.WEEKDAYS]
+    assert len(rows) == 7 and all(display_width(line) == 60 for line in layout.lines)
+    today_row = rows[TODAY.weekday()]
+    assert today_row.rstrip(" ┃").endswith("[■]")  # today has spend and the cursor, bracketed
+
+
+def test_single_harness_tokens_loading_and_empty_windows_say_so():
+    c = _opt_in_cockpit(scope="Codex", tokens=None, averages=None, rhythm=(), calendar=())
+    widgets = [
+        ("harnesses", "1/3"),
+        ("tokens", "1/3"),
+        ("averages", "1/3"),
+        ("rhythm", "full"),
+        ("calendar", "full"),
+    ]
+    text = "\n".join(home_views.home_layout(c, 130, widgets=widgets).lines)
+    for msg in (
+        "Only Codex in scope.",
+        "loading…",
+        "No sessions in the last 30 days.",
+        "No spend in these weeks.",
+        "No spend in this window.",
+    ):
+        assert msg in text, msg
+
+
+def test_opt_in_panels_draw_from_the_app_and_open_their_views():
+    app = _home_app()
+    app.home_widgets = [
+        {"widget": k, "show": True, "size": home_views.WIDGET_BY_KEY[k].size} for k in OPT_IN
+    ]
+    screen = _draw(app, height=60, width=140)
+    for title in ("CALENDAR", "HARNESSES", "TOKENS", "AVERAGES", "RHYTHM"):
+        assert title in screen, title
+    cockpit = app.home_cockpit()
+    assert cockpit.tokens is not None and cockpit.tokens[-1].total_input == 300  # 3 sessions × 100
+    app.home_index = next(i for i, it in enumerate(app.home_items()) if it.kind == "info")
+    app.handle_key(None, 10)
+    assert app.home and "hour it started" in app.notice
+    app.home_index = next(
+        i for i, it in enumerate(app.home_items()) if (it.kind, it.key) == ("trends", "Calendar")
+    )
+    app.handle_key(None, 10)
+    assert app.overlay_top == "trends" and app.trend_tabs[app.trend_tab] == "Calendar"
+
+
+def test_the_e_picker_windows_its_list_on_a_short_terminal():
+    app = _home_app()
+    _draw(app, 24, 80)
+    app.handle_key(None, ord("e"))
+    top = _draw(app, 24, 80)
+    assert "Now: today's spend" in top and "↓ 3 more" in top and "Rhythm:" not in top
+    app.handle_key(None, ord("G"))
+    bottom = _draw(app, 24, 80)
+    assert "Rhythm:" in bottom and "Now: today's spend" not in bottom
+
+
+def test_calendar_squares_never_fill_the_line_gap():
+    # A full block or shade fills the whole cell, so stacked busy days merge into bars.
+    layout = home_views.home_layout(_opt_in_cockpit(), 130, widgets=[("calendar", "full")])
+    grid = "".join(line for line in layout.lines if line[2:5] in home_views.WEEKDAYS)
+    assert "■" in grid and not set("░▒▓█") & set(grid)
+
+
+def test_calendar_grid_takes_the_arrows_only_after_enter_and_follows_a_click():
+    app = _home_app()
+    app.home_widgets = [{"widget": "calendar", "show": True, "size": "full"}]
+    _draw(app, 50, 130)
+    app.home_index = next(i for i, it in enumerate(app.home_items()) if it.kind == "calday")
+    on_line = app.home_index
+    app.handle_key(None, ord("l"))  # outside the grid, h/l hop panels as everywhere
+    assert app.home_cal_back == 0 and not app.home_focus
+    app.home_index = on_line
+    app.handle_key(None, 10)  # Enter steps into the grid
+    assert app.home_focus == "calendar" and app.home
+    for key in "hhk":  # two weeks back, then a day back
+        app.handle_key(None, ord(key))
+    assert app.home_cal_back == 15 and app.home_index == on_line
+    assert app.home_selected().key == (date.today() - timedelta(days=15)).isoformat()
+    assert "leaves the grid" in app.home_selected().hint
+    app.handle_key(None, 27)  # Esc steps out and stays on Home
+    assert not app.home_focus and app.home and app.home_cal_back == 15
+    app.handle_key(None, ord("l"))
+    assert app.home_cal_back == 15  # the grid kept its pick; l hopped instead
+    layout = app.home_layout(130, 50)
+    yesterday = next(p for p in layout.picks if p.value == 1)
+    assert layout.lines[yesterday.line][yesterday.column] in "■·"
+    _draw(app, 50, 130)
+    region = next(r for r in app.renderer.regions if r[0] == "homepick")
+    offset = region[1] - app.renderer.home_picks[region[4]].line  # screen row of layout row
+    app._mouse_home(yesterday.line + offset, yesterday.column, False, False, True, False)
+    assert (
+        app.home_cal_back == 1
+        and app.home_focus == "calendar"
+        and app.home_selected().kind == "calday"
+    )
+    app.handle_key(None, 10)  # Enter inside the grid opens the day
+    assert not app.home and not app.home_focus and app._home_return
+
+
+def test_calendar_weeks_sit_two_columns_apart():
+    layout = home_views.home_layout(_opt_in_cockpit(), 130, widgets=[("calendar", "full")])
+    columns = sorted({p.column for p in layout.picks})
+    assert len(columns) == home_views.CALENDAR_WEEKS
+    assert {b - a for a, b in zip(columns, columns[1:])} == {2}
+
+
+def test_calendar_cursor_is_bracketed_and_brighter_once_stepped_in():
+    def cursor_spans(focus):
+        layout = home_views.home_layout(
+            _opt_in_cockpit(calendar_back=3, focus=focus), 130, widgets=[("calendar", "full")]
+        )
+        row = next(
+            line for line in layout.lines if "[" in line and line[2:5] in home_views.WEEKDAYS
+        )
+        at = row.index("[")
+        assert row[at : at + 3] in ("[■]", "[·]")
+        return {
+            sp.role
+            for sp in layout.spans
+            if sp.line == layout.lines.index(row) and at <= sp.column <= at + 2
+        }
+
+    outside = cursor_spans("")
+    assert "dim" in outside and not {"sel", "pick"} & outside  # dim brackets, the cell its heat
+    assert cursor_spans("calendar") == {"pick"}  # inside: the bold pick colour
