@@ -17,6 +17,7 @@ session's turn rows arrive as None and render as a dash until they are known.
 from __future__ import annotations
 
 import calendar
+import textwrap
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -50,6 +51,7 @@ CHART_ROWS = 4
 CHART_DAYS = 30
 TWO_COLUMNS_MIN = 96
 ALERT_LIMIT = 4
+LOOK_WRAP = 3  # lines one Worth a look alert may take before it is cut
 LANE_LIMIT = 6
 # A maximised panel (+ on Home) shows every row; the renderer scrolls past the screen.
 ZOOM_LIMIT = 10_000
@@ -133,7 +135,7 @@ WIDGETS = (
     Widget("days", "LAST 30 DAYS", LISTS, "2/3", "Last 30 days: chart and pace", 36),
     Widget("models", "MODELS", COMPACT, "1/3", "Models: spend by model", 38),
     Widget("projects", "PROJECTS", COMPACT, "1/3", "Projects: spend by project", 38),
-    Widget("look", "WORTH A LOOK", ("full", "2/3", "1/2"), "2/3", "Worth a look", 48),
+    Widget("look", "WORTH A LOOK", COMPACT, "2/3", "Worth a look", 30),
     Widget("month", "MONTH", COMPACT, "1/3", "Month: this month's days and pace", 30),
     Widget(
         "tokens",
@@ -2050,7 +2052,14 @@ def _look_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
             "trends": f"{ctx.open_key} opens Trends · {o.key}",
             "note": f"{ctx.open_key} explains how to fix it",
         }.get(o.kind, "")
-        tile.add(f"! {o.text}", (o.kind, o.key, hint), spans=[(0, 1, "alert")])
+        # A narrow tile wraps an alert instead of cutting off its point: up to
+        # LOOK_WRAP lines, indented under the "!", and only the first is the cell.
+        lines = textwrap.wrap(o.text, max(10, tile.inner - 2)) or [""]
+        if len(lines) > LOOK_WRAP:
+            lines = [*lines[: LOOK_WRAP - 1], " ".join(lines[LOOK_WRAP - 1 :])]
+        tile.add(f"! {lines[0]}", (o.kind, o.key, hint), spans=[(0, 1, "alert")])
+        for line in lines[1:]:
+            tile.add(f"  {line}")
     return tile
 
 

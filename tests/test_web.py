@@ -5328,7 +5328,7 @@ def test_web_home_layout_saves_only_home_widgets_from_the_served_picker():
             assert future in state["home_widgets"] and state["home_widgets"] == app.home_widgets
             for bad in (
                 {"order": [["nope", True, "full"]]},
-                {"order": [["look", True, "1/3"]]},  # not a size Worth a look takes
+                {"order": [["days", True, "1/4"]]},  # not a size the chart takes
                 {"order": [["look", 1, "2/3"]]},
                 {"order": [["look", True, "2/3"], ["look", True, "2/3"]]},
                 {"order": [["look", True, "2/3"]], "extra": 1},

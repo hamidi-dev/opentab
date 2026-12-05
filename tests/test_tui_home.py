@@ -1,3 +1,4 @@
+import dataclasses
 import functools
 import json
 import os
@@ -406,6 +407,24 @@ def test_home_widgets_round_trip_through_state_with_unknown_entries():
     assert ("look", False, "2/3") in fresh.home_widget_order()
 
 
+def test_a_narrow_worth_a_look_wraps_alerts_and_keeps_one_cell_each():
+    long = "Claude Code deletes history after 30 days: 12 sessions go this week"
+    words = " ".join(f"word{i}" for i in range(40))
+    alerts = (
+        home_views.Outlier("note", "retention:Claude Code", long),
+        home_views.Outlier("session", "s1", words),
+    )
+    c = dataclasses.replace(_cockpit(), outliers=alerts)
+    layout = home_views.home_layout(c, 170, widgets=[("now", "1/2"), ("look", "1/4")])
+    text = "\n".join(layout.lines)
+    assert "12" in text and "sessions go this week" in text  # wrapped, not cut off
+    cells = [item for item in layout.items if item.panel == 2]
+    assert [item.kind for item in cells] == ["note", "session"]  # one cell per alert
+    box = next(b for b in layout.boxes if b.panel == 2)
+    inside = [line[box.left : box.right + 1] for line in layout.lines[box.top : box.bottom + 1]]
+    assert sum("word" in line for line in inside) == home_views.LOOK_WRAP  # capped, then cut
+
+
 def test_pack_rows_fills_rows_by_share_and_respects_minimum_widths():
     pack = home_views.pack_rows
     thirds = [("models", "1/3"), ("projects", "1/3"), ("days", "1/3")]
@@ -434,7 +453,7 @@ def test_picker_resizes_within_each_widgets_sizes_and_previews_it():
     app = _home_app()
     _draw(app)
     app.handle_key(None, ord("e"))
-    app.handle_key(None, ord(">"))  # Now has one size
+    app.handle_key(None, ord(">"))  # Now is ⅔ by default; wider is full
     assert app.home_widget_draft[0].size == "full"
     app.handle_key(None, ord("G"))
     assert app.home_widget_draft[-1].key == OPT_IN[-1]
@@ -442,12 +461,11 @@ def test_picker_resizes_within_each_widgets_sizes_and_previews_it():
     for _ in range(len(app.home_widget_draft) - 1 - look):
         app.handle_key(None, ord("k"))
     assert app.home_widget_draft[look].key == "look"
-    app.handle_key(None, ord("<"))
-    assert app.home_widget_draft[look].size == "1/2"
-    app.handle_key(None, ord("<"))  # Worth a look stops at half
-    assert app.home_widget_draft[look].size == "1/2"
-    app.handle_key(None, ord(">"))
-    app.handle_key(None, ord(">"))
+    for size in ("1/2", "1/3", "1/4", "1/4"):  # Worth a look stops at a quarter
+        app.handle_key(None, ord("<"))
+        assert app.home_widget_draft[look].size == size
+    for _ in range(4):
+        app.handle_key(None, ord(">"))
     assert app.home_widget_draft[look].size == "full"
     look = next(b for b in app.home_layout(150, 60).boxes if b.widget == "look")
     assert (look.left, look.right) == (0, 149)  # the preview already lays it out full
