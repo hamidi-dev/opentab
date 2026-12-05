@@ -139,7 +139,7 @@ from opentab.util import (
     month_window_start,
     open_path,
     parse_range_text,
-    resolve_project_root,
+    resolve_project_roots,
     resolve_range_bounds,
     tool_namespace,
     unicode_screen,
@@ -1706,10 +1706,8 @@ class App:
         self._root_by_dir: dict[str, str] = {}
         if self.store.demo or getattr(self.args, "no_worktrees", False):
             return
-        for directory in {w.directory for w in self.loaded}:
-            root = resolve_project_root(directory)
-            if root != directory:
-                self._root_by_dir[directory] = root
+        roots = resolve_project_roots({w.directory for w in self.loaded})
+        self._root_by_dir = {d: root for d, root in roots.items() if root != d}
 
     def project_root(self, directory: str) -> str:
         return self._root_by_dir.get(directory, directory)

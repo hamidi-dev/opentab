@@ -130,6 +130,65 @@ def test_resolve_project_root_folds_worktree():
         assert ot.resolve_project_root(os.path.join(tmp, "nope")) == os.path.join(tmp, "nope")
 
 
+def test_resolve_project_roots_never_waits_past_its_budget_on_a_hung_volume():
+    import threading
+    import time
+
+    from opentab import util
+
+    release = threading.Event()
+    real = util.resolve_project_root
+
+    def probe(directory):
+        if directory.startswith("/gone"):
+            release.wait(5)  # a stat on an unmounted share
+        return real(directory)
+
+    try:
+        with patch.object(util, "resolve_project_root", probe):
+            start = time.monotonic()
+            roots = util.resolve_project_roots(
+                ["/gone/app/.worktrees/x", "/tmp/app/.worktrees/y", "/tmp/plain"], budget=0.3
+            )
+            assert time.monotonic() - start < 1.5
+            assert roots == {
+                "/gone/app/.worktrees/x": "/gone/app",  # the path convention still folds it
+                "/tmp/app/.worktrees/y": "/tmp/app",
+                "/tmp/plain": "/tmp/plain",
+            }
+            start = time.monotonic()
+            util.resolve_project_roots(["/gone/app/.worktrees/x"], budget=0.3)
+            assert time.monotonic() - start < 0.2  # never waited on again this run
+    finally:
+        release.set()
+        util._UNRESPONSIVE.clear()
+
+
+def test_a_probe_still_queued_at_the_deadline_is_retried_not_written_off():
+    import threading
+
+    from opentab import util
+
+    release = threading.Event()
+
+    def probe(directory):
+        if directory == "/gone":
+            release.wait(5)
+        return directory + "-root"
+
+    try:
+        with patch.object(util, "resolve_project_root", probe):
+            # One worker: "/gone" (popped first) hangs, "/healthy" never gets a turn.
+            roots = util.resolve_project_roots(["/healthy", "/gone"], budget=0.2, workers=1)
+            assert roots["/healthy"] == "/healthy"  # the convention fallback, this time
+            assert util._UNRESPONSIVE == {"/gone"}
+            again = util.resolve_project_roots(["/healthy"], budget=0.2, workers=1)
+            assert again == {"/healthy": "/healthy-root"}
+    finally:
+        release.set()
+        util._UNRESPONSIVE.clear()
+
+
 def test_resolve_project_root_path_fallback_for_removed_worktree():
     # The worktree directory no longer exists (only its sessions remain in the DB),
     # so we cannot read its .git file — fold by the path convention instead.

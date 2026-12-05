@@ -9,6 +9,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta
 
 from opentab import progress
@@ -1104,11 +1105,70 @@ def resolve_project_root(directory: str) -> str:
                         return main
     except OSError:
         pass
+    return _root_by_convention(directory)
+
+
+def _root_by_convention(directory: str) -> str:
     for marker in (os.sep + ".worktrees" + os.sep, os.sep + ".git" + os.sep + "worktrees" + os.sep):
         idx = directory.find(marker)
         if idx > 0:
             return directory[:idx]
     return directory
+
+
+# Directories whose probe outran the budget once; this process never waits on them again.
+_UNRESPONSIVE: set[str] = set()
+
+
+def resolve_project_roots(directories, budget: float = 0.5, workers: int = 8) -> dict[str, str]:
+    """``resolve_project_root`` for many directories, never stalling past ``budget``.
+
+    A path on a drive or share that is no longer mounted can block one stat for many
+    seconds (24 s for one missing volume on macOS). Probes run on daemon threads; any
+    still waiting when the budget runs out fall back to the path conventions.
+    """
+    import threading
+
+    todo = [d for d in dict.fromkeys(directories) if d not in _UNRESPONSIVE]
+    done: dict[str, str] = {}
+    started: set[str] = set()
+    lock = threading.Lock()
+
+    def work() -> None:
+        while True:
+            with lock:
+                if not todo:
+                    return
+                directory = todo.pop()
+                started.add(directory)
+            root = resolve_project_root(directory)
+            with lock:
+                done[directory] = root
+
+    threads = [
+        threading.Thread(target=work, name="opentab-roots", daemon=True)
+        for _ in range(max(1, min(workers, len(todo))))
+    ]
+    deadline = time.monotonic() + budget
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    with lock:
+        todo.clear()  # an unstarted probe is not worth waiting for either
+        found = dict(done)
+        hung = started - found.keys()
+    out = {}
+    for directory in dict.fromkeys(directories):
+        if directory in found:
+            out[directory] = found[directory]
+        else:
+            # Only a probe that actually hung is skipped from now on; one that never
+            # got a worker before the budget ran out is tried again next time.
+            if directory in hung:
+                _UNRESPONSIVE.add(directory)
+            out[directory] = _root_by_convention(normalize_project_path(directory))
+    return out
 
 
 def git_root(directory: str) -> str:
