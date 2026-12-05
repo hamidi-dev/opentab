@@ -134,7 +134,7 @@ save. Demo shows `views.home.demo_plans_report` instead. The web
 report mirrors the cost-mode digest in JavaScript (`homeDigest`); a node test holds
 the two to the same figures.
 Panels are widgets (`views.home.WIDGETS`): each lists the sizes it allows (shares of a
-row in sixths, `SIZES`), a minimum width and a builder
+row in twelfths, `SIZES`), a minimum width and a builder
 in `_BUILDERS`. `pack_rows` fills rows in order, giving a share narrower than its
 widget's minimum a row of its own, and `_layout` numbers the panels as they show, so
 items carry the number the screen shows. `state.json`'s `home_widgets` keeps each
