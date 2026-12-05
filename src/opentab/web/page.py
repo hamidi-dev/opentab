@@ -385,12 +385,15 @@ tr.nested td{padding-left:46px}
 .hm-meter.hot i{background:var(--bad, #e5534b)}
 .hm-meter.stale i{background:var(--ink2);opacity:.6}
 .hm-ctx{display:flex;align-items:center;gap:4px;min-width:170px}
-.hm-bars{position:relative;display:flex;align-items:flex-end;gap:2px;height:120px;padding:2px 0}
+.hm-bars{position:relative;display:flex;align-items:flex-end;gap:2px;height:120px;padding:14px 52px 2px 0}
 .hm-zoom .hm-bars{height:max(120px,calc(100vh - 330px))}
 .hm-zoom .hm-name{width:auto;flex:0 1 48ch}
-.hm-bars i{flex:1;background:var(--accent);opacity:.75;border-radius:1px 1px 0 0;cursor:pointer}
+.hm-bars i{position:relative;flex:1;background:var(--accent);opacity:.75;border-radius:1px 1px 0 0;cursor:pointer}
+.hm-bars i b{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);font:10px/1.3 var(--mono,monospace);color:var(--ink2);white-space:nowrap;pointer-events:none}
+.hm-bars i.on b{color:var(--ink);font-weight:700}
+.hm-scale{position:absolute;right:0;font-size:10px;color:var(--ink2);transform:translateY(-50%);pointer-events:none}
 .hm-bars i.on{opacity:1;outline:1px solid var(--ink)}
-.hm-bars u{position:absolute;left:0;right:0;border-top:1px dashed var(--ink2);pointer-events:none}
+.hm-bars u{position:absolute;left:0;right:52px;border-top:1px dashed var(--ink2);pointer-events:none}
 .hm-axis{display:flex;justify-content:space-between;color:var(--ink2);font-size:11px;margin:2px 0 6px}
 .hm-hint{color:var(--ink2);font-size:12px;margin-top:10px;min-height:1.2em}
 #trends{position:fixed;inset:0;z-index:200;background:var(--scrim);
@@ -4529,6 +4532,15 @@ function homeActivity(w, now) {
   return h('span', { class: 'hm-dim' }, 'idle ' + relAge((w.last || w.date || '').replace(' ', 'T'), now).replace(' ago', ''));
 }
 // Context fill per recent turn as a sparkline from its own low to high (fill_spark).
+// A chart label, as views.home.compact_money: whole dollars, then 1.2k / 12k, no $.
+function homeCompact(v) {
+  if (v <= 0) return '0';
+  if (v < 1) return v.toFixed(1).replace(/^0/, '');
+  if (v < 999.5) return String(Math.round(v));
+  if (v < 9950) return (v / 1000).toFixed(1) + 'k';
+  if (v < 999500) return Math.round(v / 1000) + 'k';
+  return Math.round(v / 1e6) + 'M';
+}
 function homeSpark(values, cells) {
   const recent = values.slice(-cells);
   if (!recent.length) return '';
@@ -4705,12 +4717,21 @@ function renderHome() {
   HOME.day = Math.max(0, Math.min(29, HOME.day));
   const bars = h('div', { class: 'hm-bars' }, d.spark.map((v, i) => {
     const day = addDays(d.today_, i - 29);
+    // Maximised, every bar carries its rounded value; otherwise only the cursor's.
+    const label = v > 0 && (Z === 'days' || i === HOME.day) ? h('b', null, homeCompact(v)) : null;
     const b = h('i', { class: i === HOME.day ? 'on' : null, style: 'height:' + (peak > 0 ? Math.max(v > 0 ? 2 : 0, v / peak * 100) : 0) + '%',
-      onclick: e => { e.stopPropagation(); HOME.day = i; renderHome(); } });
+      onclick: e => { e.stopPropagation(); HOME.day = i; renderHome(); } }, label);
     bindTip(b, homeWeekday(day) + ' ' + day + '\n' + cash(v));
     return b;
   }));
-  if (d.usualDay && peak > 0) bars.appendChild(h('u', { style: 'bottom:' + Math.min(100, d.usualDay / peak * 100) + '%' }));
+  // The scale: the peak at the top right, the usual day at its dashed line.
+  const tilde = d.est ? '~' : '', inner = 'calc(2px + (100% - 16px) * ';
+  if (peak > 0) bars.appendChild(h('span', { class: 'hm-scale', style: 'top:14px' }, tilde + '$' + homeCompact(peak)));
+  if (d.usualDay && peak > 0 && d.usualDay < peak) {
+    const at = d.usualDay / peak;
+    bars.appendChild(h('u', { style: 'bottom:' + inner + at + ')' }));
+    if (at < 0.9) bars.appendChild(h('span', { class: 'hm-scale', style: 'top:auto;bottom:' + inner + at + ');transform:translateY(50%)' }, tilde + '$' + homeCompact(d.usualDay)));
+  }
   const dayIso = addDays(d.today_, HOME.day - 29), dayVal = d.spark[HOME.day];
   const chartRows = [bars, h('div', { class: 'hm-axis' }, h('span', null, addDays(d.today_, -29).slice(5)), h('span', null, 'today')),
     cell(P.days, 'day', dayIso, 'Enter opens ' + dayIso + ' in the explorer · h/l walk the days',

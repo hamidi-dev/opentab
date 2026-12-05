@@ -7090,6 +7090,7 @@ class Renderer:
             "dim": curses.color_pair(4),
             "warn": curses.color_pair(3) | curses.A_BOLD,
             "sel": curses.color_pair(7) | curses.A_BOLD,
+            "pick": curses.color_pair(2) | curses.A_BOLD,  # the chart cursor's bar
         }
         if sel is not None and sel.hint:
             self.write(stdscr, hint_y, 1, "› " + shorten(sel.hint, width - 4), curses.color_pair(4))

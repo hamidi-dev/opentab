@@ -308,7 +308,7 @@ class Span:
     line: int
     column: int
     length: int
-    role: str  # "bar", "title", "dim", "alert", "warn", "sel"
+    role: str  # "bar", "title", "dim", "alert", "warn", "sel", "pick"
 
 
 @dataclass(frozen=True)
@@ -951,30 +951,91 @@ def _runs(cells: Sequence[tuple[str, str]], col0: int) -> list[tuple[int, int, s
     return out
 
 
+def compact_money(value: float, width: int = 5) -> str:
+    """A chart label: whole dollars, then 1.2k / 12k, at most `width` cells, no $."""
+    if value <= 0:
+        return "0"
+    if value < 1:
+        return f"{value:.1f}".lstrip("0")  # .4
+    if value < 999.5:
+        return f"{value:.0f}"
+    if value < 9950 and width >= 4:
+        return f"{value / 1000:.1f}k"
+    if value < 999_500:
+        return f"{value / 1000:.0f}k"
+    return f"{value / 1_000_000:.0f}M"
+
+
 def _chart(
     tile: _Tile, c: Cockpit, rows: int, keys: Mapping[str, str], cash: Callable[[float], str]
 ) -> None:
     days = len(c.spark) or CHART_DAYS
-    pitch = max(1, tile.inner // days)
-    bar_w = pitch - 1 if pitch >= 3 else pitch  # a gap between bars once there is room
     peak = max(c.spark, default=0.0)
+    tilde = "~" if c.estimated else ""
+    # The scale: the peak at the top right, the usual day at its dashed line.
+    scale_top = f"{tilde}${compact_money(peak)}" if peak > 0 else ""
+    usual_label = f"{tilde}${compact_money(c.usual_day or 0)}"
+    gutter = max(len(scale_top), len(usual_label)) + 1 if peak > 0 else 0
+    pitch = max(1, (tile.inner - gutter) // days)
+    bar_w = pitch - 1 if pitch >= 3 else pitch  # a gap between bars once there is room
     cursor = max(0, min(c.chart_day, days - 1))
-    bars = column_chart(c.spark, rows)
+    # Every bar gets its rounded value once all of them fit with a gap between; the
+    # bars then give up their top row to the labels. Otherwise only the cursor's bar.
+    labels = [compact_money(v, pitch - 1) if v > 0 else "" for v in c.spark]
+    every = peak > 0 and rows >= 4 and all(len(lab) <= pitch - 1 for lab in labels)
+    bars = column_chart(c.spark, rows - 1 if every else rows)
+    if every:
+        bars = [" " * days] + bars
     usual_row = None
     if c.usual_day and peak > 0 and c.usual_day < peak:
-        usual_row = rows - 1 - min(rows - 1, int(c.usual_day / peak * rows))
+        drawn = rows - 1 if every else rows
+        usual_row = rows - 1 - min(drawn - 1, int(c.usual_day / peak * drawn))
+    grid: list[list[tuple[str, str]]] = []
     for r, row in enumerate(bars):
         cells: list[tuple[str, str]] = []
         for d, ch in enumerate(row):
-            role = "sel" if d == cursor and ch != " " else "bar" if ch != " " else ""
+            # The cursor's bar changes colour; an inverse pair would draw its glyphs
+            # hollow (the filled part in the background colour).
+            role = "pick" if d == cursor and ch != " " else "bar" if ch != " " else ""
             fill = ch
             if ch == " " and r == usual_row:
                 fill, role = "┄", "dim"
             cells.extend([(fill, role)] * bar_w)
             if pitch > bar_w:
                 cells.append(("┄", "dim") if r == usual_row else (" ", ""))
+        grid.append(cells)
+
+    def top_of(d: int) -> int:
+        return next((r for r in range(rows) if bars[r][d] != " "), rows)
+
+    def put(d: int, text: str, role: str, need_clear: bool) -> None:
+        # Centre `text` over bar d, just above its top. With need_clear it slides
+        # sideways (still touching the bar) or up until it lands on free cells.
+        centre = d * pitch + (bar_w - len(text)) // 2
+        shifts = [0] + [s for k in range(1, len(text)) for s in (-k, k)]
+        for r in range(top_of(d) - 1, -1 if need_clear else top_of(d) - 2, -1):
+            for shift in shifts:
+                x = max(0, min(centre + shift, days * pitch - len(text)))
+                span = grid[r][x : x + len(text)]
+                if need_clear and any(ch not in " ┄" for ch, _role in span):
+                    continue
+                grid[r][x : x + len(text)] = [(ch, role) for ch in text]
+                return
+
+    if every:
+        for d, text in enumerate(labels):
+            put(d, text, "pick" if d == cursor else "dim", False)
+    elif peak > 0 and c.spark[cursor] > 0:
+        put(cursor, compact_money(c.spark[cursor]), "pick", True)
+    for r, cells in enumerate(grid):
         text = "".join(ch for ch, _role in cells)
-        tile.add(text, spans=_runs(cells, 0))
+        spans = _runs(cells, 0)
+        side = scale_top if r == 0 else usual_label if r == usual_row else ""
+        if side and gutter:
+            col = days * pitch + 1
+            text = pad(text, col) + side
+            spans.append((col, len(side), "dim"))
+        tile.add(text, spans=spans)
     # Axis: the first date at the left, "today" under the last bar, ▲ under the cursor.
     axis = [" "] * (days * pitch)
     first = (c.now.date() - timedelta(days=days - 1)).strftime("%m-%d")
@@ -987,7 +1048,7 @@ def _chart(
         axis[end - 5 : end] = "today"
     if mark < len(axis):
         axis[mark] = "▲"
-    tile.add("".join(axis), spans=[(0, len(first), "dim"), (end - 5, 5, "dim"), (mark, 1, "sel")])
+    tile.add("".join(axis), spans=[(0, len(first), "dim"), (end - 5, 5, "dim"), (mark, 1, "pick")])
     day = c.now.date() - timedelta(days=days - 1 - cursor)
     value = c.spark[cursor] if c.spark else 0.0
     weekday = WEEKDAYS[day.weekday()]
