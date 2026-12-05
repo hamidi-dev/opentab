@@ -1369,6 +1369,7 @@ class App:
                 chart_day=self.home_chart_day,
                 calendar_back=self.home_cal_back,
                 focus=self.home_focus,
+                calendar_levels=self.cal_levels,
             )
         r = self.renderer
         combined = len({w.source for w in workflows}) > 1
@@ -1458,6 +1459,7 @@ class App:
             chart_day=self.home_chart_day,
             calendar_back=self.home_cal_back,
             focus=self.home_focus,
+            calendar_levels=self.cal_levels,
             estimated=estimated,
             scope="" if combined else self.store.source_name,
             lanes=self._home_today_lanes(sessions, now),
@@ -1488,6 +1490,10 @@ class App:
             "maximize": self.keymap.label("home", "maximize"),
             "rows": "/".join(filter(None, (self.keymap.label("home", a) for a in ("down", "up")))),
             "back": self.keymap.label("home", "restore"),
+            # In the calendar grid, maximize (+) means more shades: one key, one action.
+            "shades": "/".join(
+                filter(None, (self.keymap.label("home", a) for a in ("maximize", "shades_less")))
+            ),
         }
         # The digest is memoized per minute; ages and working/idle read the clock now.
         cockpit = replace(self.home_cockpit(), now=datetime.now())
@@ -1718,6 +1724,15 @@ class App:
             # The oldest day the tile draws; a narrow tile shows fewer weeks.
             oldest = max((p.value for p in self.renderer.home_picks), default=0)
             self.home_cal_back = max(0, min(self.home_cal_back + step, oldest))
+            return True
+        if self.home_focus == "calendar" and act in ("maximize", "shades_more", "shades_less"):
+            # The grid owns + and - like the arrows: the calendar's shades, saved and
+            # shared with Trends · Calendar. Outside the grid, + maximises a panel.
+            self.cal_levels = (
+                max(HEAT_MIN_LEVELS, self.cal_levels - 1)
+                if act == "shades_less"
+                else min(HEAT_MAX_LEVELS, self.cal_levels + 1)
+            )
             return True
         if self.home_focus == "chart" and act in ("left", "right"):
             step = 1 if act == "right" else -1
