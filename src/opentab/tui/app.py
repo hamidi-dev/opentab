@@ -424,6 +424,7 @@ class App:
     HOME_REFRESH_S = 15.0  # quiet reload cadence while Home is on screen
     HOME_REFRESH_SLOW_S = 60.0  # after a reload that took too long
     HOME_REFRESH_BUDGET_S = 0.5
+    HOME_LANES_BUDGET_S = 0.15  # turn rows read per idle tick for the TODAY lanes
     # History is in-memory and expiry-independent; unlike notes, notices are not authored data.
     TOAST_LOG_MAX = 200
     # Defaults also support test instances built with __new__.
@@ -613,6 +614,10 @@ class App:
         self.home_chart_day = home_views.CHART_DAYS - 1  # the chart cursor starts on today
         self._home_return = False
         self._home_cache: tuple | None = None
+        # TODAY lanes per session, keyed by (demo, id) -> (ended_at, times, prompts).
+        # Outlives reloads, which clear the turn rows: a session is re-read only once
+        # its last activity moved.
+        self._home_lanes: dict[tuple[bool, str], tuple[str, tuple, tuple]] = {}
         self.trend_tab = 0
         self.trend_month_index = 0
         self.trend_week_index = 0
@@ -905,6 +910,8 @@ class App:
         Only on an idle wake with nothing else open; a slow reload backs the cadence
         off, so a large history never makes Home stutter every few seconds.
         """
+        if self.overlay_top == "home":
+            self._home_fill_lanes()  # demo too: its lanes come from synthetic turns
         if (
             self.overlay_top != "home"
             or self.store.demo
@@ -1128,9 +1135,9 @@ class App:
         sized = [r for r in rows if context_size(r) > 0]
         if not sized:
             return home_views.LiveSession(session, None)
-        fill, trend, left = home_views.context_outlook(
-            [context_size(r) for r in sized], row_context_window(sized[-1])
-        )
+        window = row_context_window(sized[-1])
+        fill, trend, left = home_views.context_outlook([context_size(r) for r in sized], window)
+        history = tuple(min(1.0, context_size(r) / window) for r in sized[-32:]) if window else ()
         prompts = {r.get("prompt_id") for r in rows if r.get("prompt_id")}
         return home_views.LiveSession(
             session,
@@ -1139,7 +1146,56 @@ class App:
             turns=len(prompts) or len(rows),
             trend=trend,
             turns_left=left,
+            history=history,
         )
+
+    def _home_lane_candidates(self, now: datetime | None = None) -> list[Workflow]:
+        # Sessions active today whose harness has turn rows to draw a lane from.
+        today = (now or datetime.now()).date().isoformat()
+        return [
+            w
+            for w in self.all_workflows
+            if (w.ended_at or w.created_at)[:10] == today and self.session_supports_turns(w.id)
+        ]
+
+    def _home_fill_lanes(self, budget: float | None = HOME_LANES_BUDGET_S) -> None:
+        """Read a few of today's sessions' turn rows per idle tick, newest first.
+
+        A budget of None reads them all at once, for an export.
+        """
+        if not self._models_loaded:
+            return  # never ahead of the deferred model scan
+        demo = bool(self.store.demo)
+        stale = [
+            w
+            for w in self._home_lane_candidates()
+            if (held := self._home_lanes.get((demo, w.id))) is None
+            or held[0] != (w.ended_at or w.created_at)
+        ]
+        if not stale:
+            return
+        stale.sort(key=lambda w: w.ended_at or w.created_at, reverse=True)
+        deadline = None if budget is None else time.monotonic() + budget
+        for w in stale:
+            times, prompts = home_views.lane_points(self.session_turn_rows(w.id))
+            self._home_lanes[(demo, w.id)] = (w.ended_at or w.created_at, times, prompts)
+            if deadline is not None and time.monotonic() > deadline:
+                break
+        self._home_cache = None
+
+    def _home_today_lanes(
+        self, sessions: list[home_views.HomeSession], now: datetime
+    ) -> tuple[home_views.Lane, ...] | None:
+        demo = bool(self.store.demo)
+        wanted = {w.id for w in self._home_lane_candidates(now)}
+        lanes = []
+        for s in sessions:
+            held = self._home_lanes.get((demo, s.id)) if s.id in wanted else None
+            if held is not None:
+                lanes.append(home_views.Lane(s, held[1], held[2], home_views.is_live(s, now)))
+        if not lanes and wanted:
+            return None  # still reading: say so rather than "no sessions today"
+        return tuple(lanes)
 
     def _home_cache_rates(self, workflows, days: set[str]) -> tuple[float | None, int]:
         prompt = read = 0
@@ -1186,13 +1242,6 @@ class App:
             for row in self.model_mix(w.id):
                 value = row.get("api_cost", row.get("cost")) if estimated else row.get("cost")
                 totals[str(row.get("model_name") or "unknown")] += float(value or 0)
-        return sorted(((n, c) for n, c in totals.items() if c > 0), key=lambda kv: -kv[1])
-
-    def _home_projects(self, workflows, cost_of) -> list[tuple[str, float]]:
-        # Worktrees fold to their git root, as the Projects sidebar groups them.
-        totals: dict[str, float] = defaultdict(float)
-        for w in workflows:
-            totals[self.project_root(w.directory) or "unknown"] += float(cost_of(w) or 0)
         return sorted(((n, c) for n, c in totals.items() if c > 0), key=lambda kv: -kv[1])
 
     def home_plans_report(self) -> dict | None:
@@ -1255,6 +1304,7 @@ class App:
             id(self.home_plans_report()),
             id(self._usage_choices),
             self._usage_job is not None,
+            len(self._home_lanes),
         )
         if self._home_cache is not None and self._home_cache[0] == key:
             return replace(self._home_cache[1], chart_day=self.home_chart_day)
@@ -1336,13 +1386,14 @@ class App:
             month=spend["month"],
             usual_month=spend["usual_month"],
             models=models,
-            projects=tuple(self._home_projects(workflows, cost_of)),
             outliers=tuple(alerts),
             range_label=self.range_label(),
             plans=plans,
             pace=pace,
             chart_day=self.home_chart_day,
             estimated=estimated,
+            scope="" if combined else self.store.source_name,
+            lanes=self._home_today_lanes(sessions, now),
             plan_notes=tuple(
                 (vendor, note)
                 for provider, (_m, vendor, _h) in self.USAGE_PROVIDERS.items()

@@ -142,6 +142,7 @@ from opentab.tui.components.token_cards import (
 )
 from opentab.tui.search_layout import conversation_layout, snippet_lines
 from opentab.tui.trace import TraceLine, call_label
+from opentab.tui.views import home as home_views
 from opentab.tui.views import prices as price_view
 from opentab.tui.views import subagents as subagents_view
 from opentab.tui.views import tools as tools_view
@@ -7099,6 +7100,14 @@ class Renderer:
                 text = at(sel.column, sel.length)
                 attr = curses.color_pair(6) | curses.A_BOLD | curses.A_REVERSE
                 self.write(stdscr, ly, sel.column, text, attr)
+                # Reverse video turns a block bar into a hole: meters keep their own
+                # colours, so the highlight wraps the label and numbers around the bar.
+                for span in layout.spans:
+                    if span.line != index or span.role == "sel":
+                        continue
+                    text = at(span.column, span.length)
+                    if text.strip() and set(text) <= home_views.METER_CELLS:
+                        self.write(stdscr, ly, span.column, text, roles.get(span.role, 0))
 
     def draw_home_header(self, stdscr: curses.window, width: int) -> None:
         # Home keeps the chrome quiet: the name, the harness and demo state, nothing else.

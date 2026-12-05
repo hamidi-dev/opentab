@@ -525,9 +525,10 @@ def _home_payload(app: App) -> dict:
     from dataclasses import asdict
 
     try:
+        app._home_fill_lanes(budget=None)
         cockpit = app.home_cockpit()
     except Exception:  # noqa: BLE001 -- Home is a summary; it must never break the report
-        return {"live": {}, "plans": [], "retention": []}
+        return {"live": {}, "plans": [], "retention": [], "lanes": []}
     live = {
         item.session.id: {
             "context": item.context,
@@ -535,9 +536,23 @@ def _home_payload(app: App) -> dict:
             "turnsLeft": item.turns_left,
             "model": item.model,
             "turns": item.turns,
+            "history": [round(v, 3) for v in item.history],
         }
         for item in cockpit.live
     }
+    # TODAY lanes: when the agent ran and when you wrote, as seconds after the first
+    # request (naive local, like every payload date). Timing only, never content.
+    lanes = []
+    for lane in cockpit.lanes or ():
+        base = lane.times[0]
+        lanes.append(
+            {
+                "id": lane.session.id,
+                "base": datetime.fromtimestamp(base).strftime("%Y-%m-%d %H:%M:%S"),
+                "t": [round(t - base) for t in lane.times],
+                "p": [round(t - base) for t in lane.prompts],
+            }
+        )
     retention = [
         [harness, days, expiring]
         for harness, days, expiring in app._home_retention(
@@ -554,6 +569,7 @@ def _home_payload(app: App) -> dict:
         "live": live,
         "plans": [asdict(plan) for plan in cockpit.plans],
         "retention": retention,
+        "lanes": lanes,
     }
 
 

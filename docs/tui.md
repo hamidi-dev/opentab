@@ -130,6 +130,12 @@ idle wake. The choices live in `state.json` (`claude_usage_api`, `codex_usage_ap
 save. Demo shows `views.home.demo_plans_report` instead. The web
 report mirrors the cost-mode digest in JavaScript (`homeDigest`); a node test holds
 the two to the same figures.
+TODAY lanes come from turn rows (`views.home.lane_points`: request times, and the
+first request of each top-level `prompt_id` as your message) and use the Worked
+column's 30-minute burst rule. Reloads clear turn rows, so `App._home_lanes` keeps
+the derived points per session, keyed by `ended_at`; `_home_fill_lanes` reads stale
+ones on idle ticks within `HOME_LANES_BUDGET_S`, never before the model scan. The
+web export reads them all and ships timing offsets only (`DATA.home.lanes`).
 Opening a day or session arms `_home_return`; stepping back out to browse reopens
 Home, and a fresh drill or browse-mode switch disarms it.
 

@@ -20,9 +20,13 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from statistics import median
 
-from opentab.presentation.formatting import display_width, money, pad, short_path, shorten
+from opentab.presentation.formatting import display_width, money, pad, shorten
 
 SPARK = "▁▂▃▄▅▆▇█"
+# Every cell a meter or chart bar can draw: the TUI keeps these out of reverse video.
+METER_CELLS = frozenset(" ▏▎▍▌▋▊▉█━╸─=." + SPARK)
+# TODAY lanes: the agent at work, a wait inside the session, your message, running now.
+LANE_GLYPHS = {"work": "━", "idle": "─", "prompt": "▲", "live": "●"}
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 LIVE_MINUTES = 20
 WORKING_SECONDS = 90  # activity this recent means the agent is still at it
@@ -33,8 +37,12 @@ CHART_ROWS = 4
 CHART_DAYS = 30
 TWO_COLUMNS_MIN = 96
 ALERT_LIMIT = 4
-PANELS = ("NOW", "PLANS", "LAST 30 DAYS", "MODELS", "PROJECTS", "WORTH A LOOK")
+PANELS = ("NOW", "PLANS", "TODAY", "LAST 30 DAYS", "MODELS", "WORTH A LOOK")
 PLANS_WIDTH = 40
+LANE_LIMIT = 6
+LANE_GAP_SECONDS = 30 * 60  # the Worked column's burst cap: a longer silence is idle
+LANE_MIN_SPAN = 3600  # the axis shows at least an hour, so a quick start still reads
+LANE_DORMANT_SECONDS = 2 * 3600  # a longer pause is a session left alone, not a wait
 
 # Alert thresholds: loud enough to be worth a line, quiet when nothing stands out.
 SESSION_RATIO = 3.0
@@ -53,8 +61,16 @@ PACE_RATIO = 1.3
 RETENTION_SOON_DAYS = 7
 PLAN_WARN_PCT = 80.0
 
-HEAVY_GLYPHS = {"tl": "┏", "tr": "┓", "bl": "┗", "br": "┛", "h": "━", "v": "┃"}
-ASCII_GLYPHS = {"tl": "+", "tr": "+", "bl": "+", "br": "+", "h": "-", "v": "|"}
+# "fill", "half" and "track" draw the plan gauges: a thin line over a dim track, so
+# stacked meters stay apart and an empty one still shows its scale.
+HEAVY_GLYPHS = {
+    **{"tl": "┏", "tr": "┓", "bl": "┗", "br": "┛", "h": "━", "v": "┃"},
+    **{"fill": "━", "half": "╸", "track": "─"},
+}
+ASCII_GLYPHS = {
+    **{"tl": "+", "tr": "+", "bl": "+", "br": "+", "h": "-", "v": "|"},
+    **{"fill": "=", "half": "=", "track": "."},
+}
 
 
 @dataclass(frozen=True)
@@ -78,6 +94,17 @@ class LiveSession:
     turns: int = 0
     trend: str = ""  # "↑" growing, "→" flat, "" unknown
     turns_left: int | None = None  # turns until the window fills at the recent growth
+    history: tuple[float, ...] = ()  # context fill per recent turn, oldest first, 0..1
+
+
+@dataclass(frozen=True)
+class Lane:
+    """One session's day: when the agent ran and when you wrote, as local epochs."""
+
+    session: HomeSession
+    times: tuple[float, ...]  # every model request, sorted
+    prompts: tuple[float, ...] = ()  # your messages
+    live: bool = False
 
 
 @dataclass(frozen=True)
@@ -121,7 +148,6 @@ class Cockpit:
     month: float
     usual_month: float | None
     models: tuple[tuple[str, float], ...] | None  # None until the model scan ran
-    projects: tuple[tuple[str, float], ...] = ()
     outliers: tuple[Outlier, ...] = ()
     range_label: str = "all time"
     plans: tuple[PlanGauge, ...] = ()
@@ -131,6 +157,8 @@ class Cockpit:
     # (vendor, note) lines in PLANS for a plan without meters: how to turn its live
     # limits on, or what the read is doing ("reading…", an error).
     plan_notes: tuple[tuple[str, str], ...] = ()
+    scope: str = ""  # the one harness Home shows ("Grok Build"), "" when several
+    lanes: tuple[Lane, ...] | None = None  # today's sessions; None while they are read
 
 
 @dataclass(frozen=True)
@@ -251,6 +279,60 @@ def context_outlook(sizes: Sequence[int], window: int) -> tuple[float | None, st
         return fill, "→", None
     left = max(0, int((window - sizes[-1]) / growth))
     return fill, "↑", left
+
+
+def lane_points(rows: Sequence[Mapping]) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """(request times, message times) from turn rows; subagent requests count as work."""
+    times: list[float] = []
+    prompts: list[float] = []
+    seen: set = set()
+    for row in rows:
+        then = _parse(str(row.get("time") or ""))
+        if then is None:
+            continue
+        epoch = then.timestamp()
+        times.append(epoch)
+        prompt = row.get("prompt_id")
+        if not row.get("depth") and prompt and prompt not in seen:
+            seen.add(prompt)
+            prompts.append(epoch)  # the first request answers the message
+    return tuple(sorted(times)), tuple(sorted(prompts))
+
+
+def lane_cells(lane: Lane, start: float, end: float, cells: int) -> list[str]:
+    """Each cell's state over [start, end): "work", "prompt", "idle", "live" or ""."""
+    out = [""] * cells
+    if cells <= 0 or end <= start or not lane.times:
+        return out
+    step = (end - start) / cells
+
+    def cell(t: float) -> int:
+        return int((t - start) // step)
+
+    def mark(a: float, b: float, state: str) -> None:
+        if b < start or a >= end:
+            return
+        for i in range(max(0, cell(a)), min(cells - 1, cell(b)) + 1):
+            if not out[i] or (state == "work" and out[i] == "idle"):
+                out[i] = state
+
+    times = lane.times
+    prompts = set(lane.prompts)
+    for a, b in zip(times, times[1:]):
+        if b not in prompts and b - a <= LANE_GAP_SECONDS:
+            mark(a, b, "work")
+        elif b - a <= LANE_DORMANT_SECONDS:
+            mark(a, b, "idle")  # waiting on you, or a pause short of leaving it
+    if lane.live:
+        mark(times[-1], end, "idle")
+    for t in times:
+        mark(t, t, "work")
+    for t in lane.prompts:
+        if start <= t < end:
+            out[cell(t)] = "prompt"
+    if lane.live:
+        out[cells - 1] = "live"
+    return out
 
 
 def daily_spend(sessions: Sequence[HomeSession]) -> dict[str, float]:
@@ -576,6 +658,17 @@ def meter(fraction: float, cells: int) -> str:
     return ("█" * full + partial).ljust(cells)
 
 
+def track_meter(fraction: float, cells: int, glyphs: Mapping[str, str]) -> tuple[str, int]:
+    """(gauge, filled cells): a line in half cells over a track; any use shows a tick."""
+    halves = max(0, min(cells * 2, round(fraction * cells * 2)))
+    if fraction > 0 and halves == 0:
+        halves = 1
+    full, half = divmod(halves, 2)
+    filled = full + half
+    text = glyphs["fill"] * full + glyphs["half"] * half + glyphs["track"] * (cells - filled)
+    return text, filled
+
+
 def column_chart(values: Sequence[float], rows: int) -> list[str]:
     """Vertical bars `rows` tall, top row first, one cell per value."""
     peak = max(values, default=0.0)
@@ -740,8 +833,99 @@ def _chart(
         tile.add(text, ("trends", "Monthly", f"{open_key} opens Trends · Monthly"))
 
 
+def fill_spark(values: Sequence[float], cells: int) -> str:
+    """The last `cells` context fills as a sparkline from their own low to high.
+
+    A large window keeps real sessions in its bottom eighth on an absolute scale, and
+    a peak scale draws a flat session as full. The shape is the point (growth, the
+    drop of a compaction, flat); the percent beside it says how full it really is.
+    """
+    recent = list(values)[-cells:]
+    if not recent:
+        return " " * cells
+    low = min(recent)
+    span = max(max(recent) - low, 0.05)  # wobble under 5 points stays a flat line
+    marks = "".join(SPARK[max(0, min(7, int((v - low) / span * 8 - 1e-9)))] for v in recent)
+    return marks.rjust(cells)
+
+
+def _lane_window(lanes: Sequence[Lane], now: datetime) -> tuple[float, float]:
+    end = now.timestamp()
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    first = min((t for lane in lanes for t in lane.times if t >= midnight), default=end)
+    # From the day's first request, not the whole hour: no empty run before it.
+    return max(midnight, min(first, end - LANE_MIN_SPAN)), end
+
+
+def _today_tile(
+    c: Cockpit, width: int, open_key: str, launch: str, cash: Callable[[float], str]
+) -> _Tile:
+    """[3] TODAY: one lane per session on a time axis, oldest start at the top."""
+    tile = _Tile(3, width)
+    if c.lanes is None:
+        tile.add("reading today's sessions…", spans=[(0, 25, "dim")])
+        return tile
+    lanes = [lane for lane in c.lanes if lane.times]
+    if not lanes:
+        msg = "No sessions today."
+        tile.add(msg, spans=[(0, len(msg), "dim")])
+        return tile
+    shown = sorted(lanes, key=lambda x: x.times[-1], reverse=True)[:LANE_LIMIT]
+    shown.sort(key=lambda x: x.times[0])
+    start, end = _lane_window(shown, c.now)
+    label_w = max(10, min(26, tile.inner // 4))
+    money_w = max(len(cash(lane.session.cost)) for lane in shown)
+    cells = max(10, tile.inner - label_w - money_w - 2)
+    lane_x = label_w + 1
+    # Axis: whole hours where they fall, as many as fit without touching, "now" last.
+    axis = [" "] * cells
+    step = (end - start) / cells
+    first_hour = datetime.fromtimestamp(start).replace(minute=0, second=0, microsecond=0)
+    if first_hour.timestamp() < start:
+        first_hour += timedelta(hours=1)
+    hours = int((end - first_hour.timestamp()) // 3600) + 1
+    every = next(n for n in (1, 2, 3, 4, 6, 12, 24) if 3600 * n / step >= 4 or n == 24)
+    taken = cells - 3  # "now" owns the right end
+    for h in range(0, hours, every):
+        moment = first_hour + timedelta(hours=h)
+        col = int((moment.timestamp() - start) // step)
+        label = f"{moment.hour:02d}"
+        if col + 2 < taken and (col == 0 or axis[col - 1] == " "):
+            axis[col : col + 2] = label
+    axis[cells - 3 :] = "now"
+    if "".join(axis[:7]).strip() == "":  # no hour near the left edge: say when it starts
+        axis[:5] = datetime.fromtimestamp(start).strftime("%H:%M")
+    tile.add(
+        " " * lane_x + "".join(axis),
+        spans=[(lane_x, cells, "dim")],
+    )
+    roles = {"work": "bar", "idle": "dim", "prompt": "title", "live": "bar"}
+    for lane in shown:
+        s = lane.session
+        label = shorten(f"{s.harness} {s.title}".strip(), label_w)
+        states = lane_cells(lane, start, end, cells)
+        drawn = [(LANE_GLYPHS[st] if st else " ", roles.get(st, "")) for st in states]
+        text = f"{pad(label, label_w)} {''.join(ch for ch, _r in drawn)} {cash(s.cost):>{money_w}}"
+        hint = f"{open_key} opens the session · {s.title}"
+        if launch and lane.live:
+            hint += f" · {launch} resumes it"
+        tile.add(text, spans=_runs(drawn, lane_x))
+        # Only the label is the cell: the lane stays readable under the selection.
+        row, _col, _len, kind, key, h = len(tile.rows) - 1, 0, 0, "session", s.id, hint
+        tile.items.append((row, 0, max(1, display_width(label)), kind, key, h))
+    extra = len(lanes) - len(shown)
+    if extra > 0:
+        more = f"+{extra} more today"
+        tile.add(more, spans=[(0, len(more), "dim")])
+    return tile
+
+
 def _plans_tile(
-    plans: Sequence[PlanGauge], width: int, open_key: str, notes: Sequence[tuple[str, str]] = ()
+    plans: Sequence[PlanGauge],
+    width: int,
+    open_key: str,
+    notes: Sequence[tuple[str, str]] = (),
+    glyphs: Mapping[str, str] = HEAVY_GLYPHS,
 ) -> _Tile:
     """[2] PLANS: each subscription's 5-hour and weekly meter, stacked."""
     tile = _Tile(2, width)
@@ -776,8 +960,9 @@ def _plans_tile(
             if plan.stale:
                 role = "dim"  # an old reading should not shout
             mark = "~" if approx else " "
-            text = f"{label:<5}{meter(pct / 100, gauge)} {mark}{pct:>3.0f}%  {reset:>6}"
-            tile.add(text, spans=[(5, gauge, role)])
+            bar, filled = track_meter(pct / 100, gauge, glyphs)
+            text = f"{label:<5}{bar} {mark}{pct:>3.0f}%  {reset:>6}"
+            tile.add(text, spans=[(5, filled, role), (5 + filled, gauge - filled, "dim")])
         if plan.runs_out:
             text = f"runs out {plan.runs_out}"
             tile.add(text, spans=[(0, len(text), "alert")])
@@ -896,7 +1081,13 @@ def _layout(
                 if live.context is None:
                     ctx = f"ctx {'·' * ctx_cells}    —"
                 else:
-                    ctx = f"ctx {meter(live.context, ctx_cells)} {pct} {live.trend or ' '}"
+                    # The recent turns as a sawtooth: growth, and the drop of a compaction.
+                    bars = (
+                        fill_spark(live.history, ctx_cells)
+                        if live.history
+                        else meter(live.context, ctx_cells)
+                    )
+                    ctx = f"ctx {bars} {pct} {live.trend or ' '}"
                 if level == 0:
                     eta = "full now" if left == 0 else f"full ~{left}t" if left is not None else ""
                     tail = f"{pad(model, 16)} {turns:>9} {cash(s.cost):>10}  {ctx} {eta:>10} {state:>9}"
@@ -934,16 +1125,18 @@ def _layout(
                 ],
             )
     elif c.last is not None:
+        # Home follows the harness picker: say which one is idle, not the whole machine.
+        idle = f"Nothing running in {c.scope}" if c.scope else "Nothing running"
         text = (
-            f"Nothing running · last: {shorten(c.last.title, max(10, now.inner - 40))} "
+            f"{idle} · last: {shorten(c.last.title, max(10, now.inner - 40 - len(idle) + 15))} "
             f"{cash(c.last.cost)}, {local_age(c.last.last_active, c.now)} ago"
         )
         hint = f"{open_key} opens the session · {c.last.title}"
-        now.add(text, ("session", c.last.id, hint), spans=[(0, 15, "dim")])
+        now.add(text, ("session", c.last.id, hint), spans=[(0, len(idle), "dim")])
     else:
         now.add("No sessions recorded yet.", spans=[(0, 25, "dim")])
     plans = (
-        _plans_tile(c.plans, plans_w or width, open_key, c.plan_notes)
+        _plans_tile(c.plans, plans_w or width, open_key, c.plan_notes, glyphs)
         if c.plans or c.plan_notes
         else None
     )
@@ -953,16 +1146,17 @@ def _layout(
         place([now], [0])
         if plans is not None:
             place([plans], [0])
+    place([_today_tile(c, width, open_key, launch, cash)], [0])
 
     two = width >= TWO_COLUMNS_MIN
     left_w = width // 2 if two else width
     right_w = width - left_w if two else width
 
     peak = max(c.spark, default=0.0)
-    chart = _Tile(3, left_w, f"LAST 30 DAYS · peak {cash(peak)}" if peak > 0 else None)
+    chart = _Tile(4, left_w, f"LAST 30 DAYS · peak {cash(peak)}" if peak > 0 else None)
     _chart(chart, c, chart_rows, keys, cash)
 
-    models = _Tile(4, right_w, f"MODELS · {c.range_label}")
+    models = _Tile(5, right_w, f"MODELS · {c.range_label}")
     if c.models is None:
         models.add("loading…", spans=[(0, 8, "dim")])
     else:
@@ -976,18 +1170,7 @@ def _layout(
             cash=cash,
         )
 
-    projects = _Tile(5, left_w, f"PROJECTS · {c.range_label}")
-    _bar_rows(
-        projects,
-        [(p, short_path(p, 22).rsplit("/", 1)[-1] or p, cost) for p, cost in c.projects],
-        "project",
-        "No project spend.",
-        f"{open_key} opens Trends · Projects",
-        limit=split_limit,
-        cash=cash,
-    )
-
-    look = _Tile(6, right_w)
+    look = _Tile(6, width)
     if c.outliers:
         for o in c.outliers[: max(ALERT_LIMIT, split_limit)]:
             hint = {
@@ -1004,8 +1187,8 @@ def _layout(
 
     if two:
         place([chart, models], [0, left_w])
-        place([projects, look], [0, left_w])
     else:
-        for tile in (chart, models, projects, look):
-            place([tile], [0])
+        place([chart], [0])
+        place([models], [0])
+    place([look], [0])
     return HomeLayout(tuple(lines), tuple(items), tuple(spans), tuple(boxes))

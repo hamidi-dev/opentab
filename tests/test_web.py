@@ -5221,3 +5221,88 @@ process.stdout.write(JSON.stringify({{
     assert [(o["kind"], o["key"], o["text"]) for o in got["outliers"]] == [
         (o.kind, o.key, o.text) for o in outliers
     ]
+
+
+def test_web_home_lanes_and_sparkline_match_the_tui():
+    from opentab.tui.views import home as home_views
+
+    node = shutil.which("node")
+    if node is None:
+        print("SKIP JavaScript Home lanes: Node.js is not installed (required in CI)")
+        return
+    js = _js_source()
+    functions = "\n".join(
+        re.search(r"function " + name + r"\([^)]*\) \{.*?\n\}", js, re.S)[0]
+        for name in ("homeSpark", "homeLaneSegs")
+    )
+    limits = re.search(r"const H_LIMITS = .*?;\n", js, re.S)[0]
+    # Ten-minute cells: a burst, a wait for the next message, a burst, an hour's pause.
+    t = [0, 120, 240, 600, 2400, 2460, 2520, 6600]
+    p = [0, 2400, 6600]
+    history = [0.25, 0.55, 0.9, 0.1, 0.35, 0.17, 0.17]
+    result = subprocess.run(
+        [
+            node,
+            "-e",
+            f"""
+{limits}
+{functions}
+process.stdout.write(JSON.stringify({{
+  segs: homeLaneSegs({t}, {p}, true, 7200 + 600),
+  spark: homeSpark({history}, 5), flat: homeSpark([0.17, 0.17, 0.18], 3),
+}}));
+""",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    got = json.loads(result.stdout)
+    assert got["spark"] == home_views.fill_spark(history, 5).strip()
+    assert got["flat"] == home_views.fill_spark((0.17, 0.17, 0.18), 3)
+    # Draw the JS segments into the same cells and compare with lane_cells.
+    start, end, n = 0.0, 7800.0, 13
+    session = home_views.HomeSession("s", "", "", 0.0, "", "")
+    want = home_views.lane_cells(home_views.Lane(session, tuple(t), tuple(p), True), start, end, n)
+    step = (end - start) / n
+    drawn = [""] * n
+
+    def mark(a, b, state):
+        for i in range(max(0, int(a // step)), min(n - 1, int(b // step)) + 1):
+            if not drawn[i] or (state == "work" and drawn[i] == "idle"):
+                drawn[i] = state
+
+    for a, b in got["segs"]["work"]:
+        mark(a, b, "work")
+    for a, b in got["segs"]["idle"]:
+        mark(a, b, "idle")
+    for x in got["segs"]["prompts"]:
+        drawn[int(x // step)] = "prompt"
+    drawn[-1] = "live"
+    assert drawn == want
+
+
+def test_home_payload_carries_todays_lanes_as_timing_only():
+    from datetime import date
+
+    today = date.today().isoformat()
+
+    class _Turns:
+        def supports_turns(self, _sid):
+            return True
+
+        def message_timeline(self, _sid):
+            return [
+                {"time": f"{today} 00:00:10", "prompt_id": "p1", "prompt_full": "secret"},
+                {"time": f"{today} 00:00:50", "prompt_id": "p1"},
+            ]
+
+    app = app_with([workflow("t", f"{today} 00:00:00", ended_at=f"{today} 00:00:50")])
+    app.args = ot.parse_args(["--no-state"])
+    app.args.codex_dir = ""
+    for name in ("supports_turns", "message_timeline"):
+        setattr(app.store, name, getattr(_Turns(), name))
+    app._models_loaded = True
+    payload = report._home_payload(app)
+    assert payload["lanes"] == [{"id": "t", "base": f"{today} 00:00:10", "t": [0, 40], "p": [0]}]
+    assert "secret" not in json.dumps(payload)
