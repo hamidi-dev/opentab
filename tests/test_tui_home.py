@@ -107,7 +107,7 @@ def test_layout_has_the_strip_and_four_tiles_side_by_side():
         assert title in text
     assert "ctx" in text and "71%" in text and "300% of a usual day" in text
     kinds = [item.kind for item in layout.items]
-    assert kinds[0] == "session" and kinds[1] == "day"
+    assert kinds[0] == "explorer" and kinds[1] == "session"  # today leads NOW
     assert {"trends", "model", "project"} <= set(kinds)
     models = [item for item in layout.items if item.kind == "model"]
     assert models[0].column > 60  # the Models tile sits in the right-hand column
@@ -127,7 +127,8 @@ def test_models_wait_for_the_scan_and_nothing_running_points_at_the_last_session
     layout = home_views.home_layout(_cockpit(models=None, last=last), 120)
     text = "\n".join(layout.lines)
     assert "loading…" in text and "Nothing running · last: old task" in text
-    assert layout.items[0].kind == "session" and layout.items[0].key == "last"
+    assert layout.items[0].kind == "explorer"  # Home opens on today: Enter = the explorer
+    assert layout.items[1].kind == "session" and layout.items[1].key == "last"
 
 
 class _FrameScreen(FakeScreen):
@@ -183,7 +184,7 @@ def test_home_paints_the_cockpit_with_a_short_footer():
 def test_a_day_opened_from_home_returns_with_the_cursor_kept():
     app = _home_app()
     _draw(app)
-    index = next(i for i, it in enumerate(app.home_items()) if it.kind == "day")
+    index = next(i for i, it in enumerate(app.home_items()) if it.kind == "chartday")
     app.home_index = index
     app.handle_key(None, 10)
     assert app.view == "zoom" and not app.home
@@ -194,8 +195,8 @@ def test_a_day_opened_from_home_returns_with_the_cursor_kept():
 def test_the_last_session_opens_and_esc_comes_back_to_home():
     app = _home_app()
     _draw(app)
-    assert app.home_items()[0].kind == "session"
-    app.home_index = 0
+    assert app.home_items()[1].kind == "session"
+    app.home_index = 1
     app.handle_key(None, 10)
     assert app.view == "session" and not app.home
     assert ot.keymap.BY_ID["esc"].text(app) == "back to Home"
@@ -623,3 +624,11 @@ def test_a_stale_meter_with_live_limits_off_says_how_to_read_it_live():
         app.reload = lambda quiet=False: None
         app.handle_key(None, ord("r"))
     assert any("ChatGPT only moves when Codex runs" in t.text for t in app.toasts)
+
+
+def test_home_opens_on_today_and_enter_lands_in_the_explorer():
+    app = _home_app()
+    _draw(app)
+    assert app.home_index == 0 and app.home_selected().kind == "explorer"
+    app.handle_key(None, 10)
+    assert not app.home and app.view == "browse"  # the old main view, not a drill
