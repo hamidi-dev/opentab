@@ -1170,3 +1170,93 @@ def test_ordinary_changes_still_splice_instead_of_reparsing_everything():
         assert warm_after(
             lambda: _session(home, newcomer, cwd, [_done(newcomer, "n1", _usage(10, 0, 1, 0), T0)])
         )
+
+
+def _running(tmp, records):
+    home, cwd = os.path.join(tmp, ".grok"), os.path.join(tmp, "repo")
+    os.makedirs(cwd, exist_ok=True)
+    _session(home, ROOT_SID, cwd, records, title="long review")
+    return home
+
+
+def test_a_running_turn_shows_its_logged_requests_until_it_completes():
+    # Grok writes a turn's usage only when it ends; a headless --prompt-file run is one
+    # turn, so without this a 20-minute review stays invisible while it spends.
+    with tempfile.TemporaryDirectory() as tmp:
+        records = [
+            _prompt(ROOT_SID, "review this", T0, 0),
+            _tool(ROOT_SID, "read_file", "c1", "p1", T0 + 2100),
+        ]
+        home = _running(tmp, records)
+        _log(home, ROOT_SID, [(T0 + 2000, 30000, 0, 100), (T0 + 4900, 32000, 29000, 50)])
+        _log(home, ROOT_SID, [(T0 - 60000, 999, 0, 9)])  # before the prompt: not this turn
+        store = _store(home)
+        (w,) = store.workflows()
+        assert w.total_tokens == 62150
+        rows = store.message_timeline(ROOT_SID)
+        assert [(r["input"], r["cache_read"], r["output"]) for r in rows] == [
+            (30000, 0, 100),
+            (3000, 29000, 50),
+        ]
+        assert rows[0]["tools"] == ["read_file"] and rows[0]["model_name"] == "grok-4.7"
+        # --goto and `cost` find it too: the lookups gate on the same rule as the parse.
+        assert store.root_of(ROOT_SID) == ROOT_SID
+        assert [r["id"] for r in store.recent_roots()] == [ROOT_SID]
+        # The turn completes: its own usage replaces the logged requests, never adds.
+        usage = _usage(30000 + 32000 + 4000, 29000, 100 + 50 + 10, 0, calls=3)
+        _append(
+            os.path.join(
+                home,
+                "sessions",
+                os.listdir(os.path.join(home, "sessions"))[0],
+                ROOT_SID,
+                "updates.jsonl",
+            ),
+            _done(ROOT_SID, "p1", usage, T0 + 9000),
+        )
+        assert _store(home).workflows()[0].total_tokens == 66160
+
+
+def test_a_running_turn_after_completed_ones_counts_only_its_own_requests():
+    with tempfile.TemporaryDirectory() as tmp:
+        first = _usage(30000, 0, 100, 0, calls=1)
+        records = [
+            _prompt(ROOT_SID, "one", T0, 0),
+            _done(ROOT_SID, "p1", first, T0 + 3000),
+            _prompt(ROOT_SID, "two", T0 + 10000, 1),
+        ]
+        home = _running(tmp, records)
+        _log(home, ROOT_SID, [(T0 + 2000, 30000, 0, 100), (T0 + 12000, 40000, 30000, 70)])
+        (w,) = _store(home).workflows()
+        assert w.total_tokens == 30100 + 40070  # the first turn once, the open one once
+
+
+def test_a_fork_whose_first_own_turn_is_running_is_offered_to_lookups():
+    with tempfile.TemporaryDirectory() as tmp:
+        home, cwd, _root = _tree(tmp)
+        d = _session(
+            home,
+            FORK_SID,
+            cwd,
+            [
+                _done(FORK_SID, "p1", _usage(83467, 45312, 215, 1002560000, calls=3), T0 + 20000),
+                _prompt(FORK_SID, "go on", T0 + 90000, 1),
+            ],
+            parent=ROOT_SID,
+            forked_at="2026-11-26T17:16:20Z",
+        )
+        later = os.stat(os.path.join(d, "updates.jsonl")).st_mtime + 60
+        os.utime(os.path.join(d, "updates.jsonl"), (later, later))
+        _log(home, FORK_SID, [(T0 + 92000, 40000, 30000, 70)])
+        store = _store(home)
+        assert FORK_SID in {w.id for w in store.workflows()}
+        assert store.root_of(FORK_SID) == FORK_SID
+        assert FORK_SID in [r["id"] for r in store.recent_roots()]
+
+
+def test_a_prompt_without_any_request_yet_is_still_a_usage_less_session():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = _running(tmp, [_prompt(ROOT_SID, "hello", T0, 0)])
+        store = _store(home)
+        assert store.workflows() == []  # launched and asked, nothing spent yet
+        assert store.root_of(ROOT_SID) is None and store.recent_roots() == []
