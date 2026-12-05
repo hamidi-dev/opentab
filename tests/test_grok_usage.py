@@ -188,3 +188,16 @@ def test_an_answer_without_a_config_is_an_error_and_the_token_follows_grok_dir()
             6.0, fetcher=lambda t: sent.append(t) or payload, root=root, grok_dir=profile
         )
         assert sent == ["b-tok"]
+
+
+def test_a_live_reading_without_a_tier_borrows_it_from_grok_s_log():
+    # The real endpoint answers {"config": {...}} with no tier (checked 2026-12-05).
+    with tempfile.TemporaryDirectory() as root:
+        home = _grok_home(os.path.join(root, "g"), [_log_line("2026-11-26T17:14:46Z", CONFIG)])
+        payload = {"config": dict(CONFIG, creditUsagePercent=72.0)}
+        error = grok_usage.refresh(
+            7.0, token_reader=lambda: "t", fetcher=lambda t: payload, root=root, grok_dir=home
+        )
+        entry = plan_readings.latest_grok_reading(root)
+        assert error is None and entry["tier"] == "supergrok_lite"
+        assert entry["limits"][0]["used_pct"] == 72.0
