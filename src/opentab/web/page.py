@@ -4421,7 +4421,7 @@ const H_WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 // Home's widgets at their default sizes (views.home.WIDGETS); the payload carries the
 // shown ones as [widget, size] in the order and sizes chosen with e in the terminal app.
 const H_DEFAULT = [['now', '2/3'], ['plans', '1/3'], ['days', '2/3'], ['models', '1/3'], ['projects', '1/3'], ['look', '2/3'], ['month', '1/3'], ['tokens', '1/3'], ['averages', '1/3']];
-const H_SIZES = { full: 6, '2/3': 4, '1/2': 3, '1/3': 2 };
+const H_SIZES = { full: 12, '2/3': 8, '1/2': 6, '1/3': 4, '1/4': 3 };  // twelfths of a row (views.home.SIZES)
 const H_EXTRA = ['today', 'machines', 'calendar', 'harnesses', 'rhythm'];  // off by default
 const H_FIXED = { calendarWeeks: 53, averageDays: 30, rhythmDays: 84, heatLevels: 4 };
 const H_LIMITS = { laneLimit: 6, laneGap: 1800, laneDormant: 7200, laneMinSpan: 3600, liveMinutes: 20, sessionRatio: 3, sessionMinCost: 1, baselineMin: 0.25, minHistory: 5,
@@ -4694,14 +4694,14 @@ function homeRows(shown, tiles) {
   let used = 0;
   for (const [k, size] of shown) {
     const row = rows[rows.length - 1];
-    const units = H_SIZES[size] || 6;
-    if (row && used + units <= 6 && row.every(([, s]) => s in H_SIZES)) { row.push([k, size]); used += units; }
+    const units = H_SIZES[size] || 12;
+    if (row && used + units <= 12 && row.every(([, s]) => s in H_SIZES)) { row.push([k, size]); used += units; }
     else { rows.push([[k, size]]); used = units; }
   }
   return rows.map(row => {
     return h('div', { class: 'hm-flow' }, ...row.map(([k, s]) => {
       const el = tiles[k]();
-      el.style.flex = (H_SIZES[s] || 6) + ' 1 0';
+      el.style.flex = (H_SIZES[s] || 12) + ' 1 0';
       return el;
     }));
   });
@@ -5090,7 +5090,7 @@ function homeZoom(widget) {
   HOME.index = i; paintHomeCursor();
 }
 // --- Home's e picker (served live only; TUI: home_widget_menu) --------------------
-const H_MARKS = { full: 'full', '2/3': '⅔', '1/2': '½', '1/3': '⅓', side: 'beside' };
+const H_MARKS = { full: 'full', '2/3': '⅔', '1/2': '½', '1/3': '⅓', '1/4': '¼' };
 function openHomePick() {
   HOME.zoom = null;
   HOME.pick = { draft: HOME_DATA.layout.order.map(r => r.slice()), i: 0, error: '', saving: false };

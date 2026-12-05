@@ -97,10 +97,12 @@ ASCII_GLYPHS = {
 }
 
 
-# Widget sizes in sixths of a row: thirds, halves and two-thirds share one grid.
-SIZES = {"full": 6, "2/3": 4, "1/2": 3, "1/3": 2}
-SIZE_MARKS = {"full": "full", "2/3": "⅔", "1/2": "½", "1/3": "⅓"}
+# Widget sizes in twelfths of a row: quarters, thirds, halves and two-thirds share one grid.
+ROW_UNITS = 12
+SIZES = {"full": 12, "2/3": 8, "1/2": 6, "1/3": 4, "1/4": 3}
+SIZE_MARKS = {"full": "full", "2/3": "⅔", "1/2": "½", "1/3": "⅓", "1/4": "¼"}
 LISTS = ("full", "2/3", "1/2", "1/3")
+COMPACT = (*LISTS, "1/4")  # panels whose lists and cards still read at a quarter
 
 
 @dataclass(frozen=True)
@@ -120,16 +122,23 @@ WIDGETS = (
     Widget(
         "now", "NOW", ("full", "2/3", "1/2"), "2/3", "Now: today's spend and running sessions", 56
     ),
-    Widget("plans", "PLANS", ("2/3", "1/2", "1/3"), "1/3", "Plans: subscription limit meters", 36),
+    Widget(
+        "plans",
+        "PLANS",
+        ("2/3", "1/2", "1/3", "1/4"),
+        "1/3",
+        "Plans: subscription limit meters",
+        36,
+    ),
     Widget("days", "LAST 30 DAYS", LISTS, "2/3", "Last 30 days: chart and pace", 36),
-    Widget("models", "MODELS", LISTS, "1/3", "Models: spend by model", 38),
-    Widget("projects", "PROJECTS", LISTS, "1/3", "Projects: spend by project", 38),
+    Widget("models", "MODELS", COMPACT, "1/3", "Models: spend by model", 38),
+    Widget("projects", "PROJECTS", COMPACT, "1/3", "Projects: spend by project", 38),
     Widget("look", "WORTH A LOOK", ("full", "2/3", "1/2"), "2/3", "Worth a look", 48),
-    Widget("month", "MONTH", LISTS, "1/3", "Month: this month's days and pace", 30),
+    Widget("month", "MONTH", COMPACT, "1/3", "Month: this month's days and pace", 30),
     Widget(
         "tokens",
         "TOKENS",
-        ("full", "2/3", "1/2", "1/3"),
+        COMPACT,
         "1/3",
         "Tokens: cache hit and token mix",
         40,
@@ -137,13 +146,13 @@ WIDGETS = (
     Widget(
         "averages",
         "AVERAGES",
-        ("full", "2/3", "1/2", "1/3"),
+        COMPACT,
         "1/3",
         "Averages: per day and session",
         30,  # the card shortens its labels to fit a third of a 96-column terminal
     ),
     Widget("today", "TODAY", ("full",), "full", "Today: one lane per session", 0, False),
-    Widget("machines", "MACHINES", LISTS, "1/3", "Machines: local and cached fleet", 30, False),
+    Widget("machines", "MACHINES", COMPACT, "1/3", "Machines: local and cached fleet", 30, False),
     Widget(
         "calendar",
         "CALENDAR",
@@ -153,7 +162,7 @@ WIDGETS = (
         62,
         False,
     ),
-    Widget("harnesses", "HARNESSES", LISTS, "1/3", "Harnesses: spend by harness", 38, False),
+    Widget("harnesses", "HARNESSES", COMPACT, "1/3", "Harnesses: spend by harness", 38, False),
     Widget(
         "rhythm",
         "RHYTHM",
@@ -244,15 +253,16 @@ def pack_rows(slots: Sequence[tuple[str, str]], width: int) -> list[list[tuple[s
         if width < TWO_COLUMNS_MIN:
             rows.append([(key, "full")])
             continue
-        units = SIZES.get(size, 6)
+        units = SIZES.get(size, ROW_UNITS)
         row = rows[-1] if rows else []
         # A share's narrowest width is its fraction of the row (slack only widens it).
         fits = (
             row
-            and used + units <= 6
+            and used + units <= ROW_UNITS
             and all(s in SIZES for _k, s in row)
             and all(
-                width * SIZES[s] // 6 >= WIDGET_BY_KEY[k].min_width for k, s in (*row, (key, size))
+                width * SIZES[s] // ROW_UNITS >= WIDGET_BY_KEY[k].min_width
+                for k, s in (*row, (key, size))
             )
         )
         if fits:
@@ -263,8 +273,8 @@ def pack_rows(slots: Sequence[tuple[str, str]], width: int) -> list[list[tuple[s
             used = units
     out = []
     for row in rows:
-        total = sum(SIZES.get(s, 6) for _k, s in row)
-        widths = [width * SIZES.get(s, 6) // total for _k, s in row]
+        total = sum(SIZES.get(s, ROW_UNITS) for _k, s in row)
+        widths = [width * SIZES.get(s, ROW_UNITS) // total for _k, s in row]
         widths[-1] += width - sum(widths)
         out.append([(k, w) for (k, _s), w in zip(row, widths)])
     return out

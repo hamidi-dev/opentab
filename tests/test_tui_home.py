@@ -416,6 +416,17 @@ def test_pack_rows_fills_rows_by_share_and_respects_minimum_widths():
     # NOW and PLANS are ordinary shares: ⅔ and ⅓ of the row, and NOW alone fills it.
     assert pack([("now", "2/3"), ("plans", "1/3")], 150) == [[("now", 100), ("plans", 50)]]
     assert pack([("now", "2/3")], 150) == [[("now", 150)]]
+    # Quarters: four compact panels share a wide row; a quarter under a panel's minimum
+    # (Models needs 38) starts a row of its own instead.
+    quarters = [("month", "1/4"), ("averages", "1/4"), ("machines", "1/4"), ("plans", "1/4")]
+    assert pack(quarters, 160) == [
+        [("month", 40), ("averages", 40), ("machines", 40), ("plans", 40)]
+    ]
+    assert pack([("now", "1/2"), ("month", "1/4"), ("plans", "1/4")], 160) == [
+        [("now", 80), ("month", 40), ("plans", 40)]
+    ]
+    assert len(pack([("models", "1/4"), ("projects", "1/4")], 140)) == 2
+    assert "1/4" not in home_views.WIDGET_BY_KEY["days"].sizes  # the chart needs the room
     assert pack([("now", "2/3"), ("plans", "1/3")], 100) == [[("now", 100)], [("plans", 100)]]
 
 

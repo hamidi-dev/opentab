@@ -13,8 +13,8 @@ OpenTab opens on **Home**, a cockpit over a dashboard of numbered panels. By def
 Now, Plans, Last 30 days, Models, Projects, Worth a look, Month, Tokens and Averages
 show, in that order; `e` on Home picks which show, their order and their
 size, previewing each change on Home behind it (`Space` shows or hides one, `K`/`J`
-move it, `<`/`>` make it narrower or wider where it allows: a third, half, two thirds or
-the full row; `d` restores the defaults, `Enter` keeps it). Panels fill each row in
+move it, `<`/`>` make it narrower or wider where it allows: a quarter (the compact panels),
+a third, half, two thirds or the full row; `d` restores the defaults, `Enter` keeps it). Panels fill each row in
 order; one too narrow for its share at your terminal width takes a row of its own. Now
 always shows first. Panels are numbered as they appear, and `1`–`9` jump to them (`Tab` reaches the rest).
 Home is the first tab of the explorer's strip, `Home · Time · Projects · Harnesses ·
