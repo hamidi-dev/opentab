@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import textwrap
 from collections import defaultdict
+from dataclasses import replace
 from datetime import datetime
 from itertools import groupby
 from typing import TYPE_CHECKING
@@ -5973,7 +5974,16 @@ class Renderer:
             card_width=self.TOAST_WIDTH,
             max_lines=self.TOAST_MAX_LINES,
         )
+        # Inside the outer frame, lift the stack one row: the first card's title sits on
+        # the frame line and its message on the header's own text row.
+        lift = 1 if self.oy >= 1 else 0
+        cards = [replace(card, y=card.y - lift) for card in cards]
         for card in cards:
+            if card.y <= 0 < card.y + card.height:
+                # The header's right-hand badge runs past the card's edge; clear the
+                # sliver so the card fully takes its place.
+                tail = card.x + card.width
+                self.write(stdscr, 0, tail, " " * max(0, width - 1 - tail))
             pair = self.TOAST_STYLE.get(card.kind, self.TOAST_STYLE["info"])[0]
             accent = curses.color_pair(pair) | curses.A_BOLD
             for dy in range(card.height):
