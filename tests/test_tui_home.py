@@ -2,6 +2,7 @@ from datetime import date, datetime, timedelta
 from unittest.mock import patch
 
 import opentab as ot
+from opentab.presentation.formatting import display_width
 from opentab.tui.views import home as home_views
 
 from tests._support import FakeScreen, _model_row, app_with, screen_text, workflow
@@ -147,6 +148,7 @@ def _home_app():
     ]
     app = app_with(rows)
     app.args = ot.parse_args(["--no-state"])
+    app.args.codex_dir = ""  # never this machine's Codex rollouts
     app._model_by_root = {w.id: [_model_row("anthropic/opus", w.total_cost, 100)] for w in rows}
     app._models_loaded = True  # run() loads models right after the first frame
     app.open_home()
@@ -160,6 +162,36 @@ def _draw(app, height=40, width=130):
     ):
         app.renderer.draw(screen)
     return screen_text(screen)
+
+
+class _CellScreen(_FrameScreen):
+    # Like a terminal: a wide glyph covers two cells, so later writes land after it.
+    def addstr(self, y, x, text, attr=0):
+        for ch in text:
+            self.cells[(y, x)] = ch
+            if display_width(ch) == 2:
+                self.cells[(y, x + 1)] = ""
+            x += display_width(ch)
+
+
+def test_wide_titles_paint_in_cells_without_breaking_the_frame():
+    rows = [workflow("w", f"{date.today().isoformat()} 08:00:00", "修复登录页面的问题", cost=2.0)]
+    app = app_with(rows)
+    app.args = ot.parse_args(["--no-state"])
+    app.args.codex_dir = ""  # never this machine's Codex rollouts
+    app._model_by_root = {"w": [_model_row("anthropic/opus", 2.0, 10)]}
+    app._models_loaded = True
+    app.open_home()
+    for index in range(len(app.home_layout(128, 36).items)):  # every panel wears the border
+        app.home_index = index
+        screen = _CellScreen(40, 130)
+        with patch("curses.color_pair", return_value=0), patch("curses.curs_set"), patch(
+            "opentab.sources.source_cycle", return_value=["claude"]
+        ):
+            app.renderer.draw(screen)
+        row = next(line for line in screen_text(screen).splitlines() if "修复" in line and "last:" in line)
+        assert "修复登录页面的问题 $2.00, " in row and row.endswith("┃"), row
+        assert display_width(row) <= 130
 
 
 def test_home_paints_the_cockpit_with_a_short_footer():

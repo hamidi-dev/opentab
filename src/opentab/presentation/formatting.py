@@ -224,6 +224,24 @@ def display_width(value: str) -> int:
     return sum(_char_cells(ch) for ch in value)
 
 
+def split_cells(value: str) -> list[str]:
+    """One entry per terminal cell: a wide glyph fills its first cell and leaves "" in
+    its second, and a combining mark joins the glyph before it. Slicing the result by
+    column and joining it gives the text that occupies those cells."""
+    if value.isascii():
+        return list(value)
+    out: list[str] = []
+    for ch in value:
+        cells = _char_cells(ch)
+        if cells == 0 and out:
+            out[-1] += ch
+        elif cells == 2:
+            out += [ch, ""]
+        else:
+            out.append(ch)
+    return out
+
+
 def clip(value: str, width: int) -> str:
     if width <= 0:
         return ""

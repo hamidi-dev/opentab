@@ -185,6 +185,7 @@ from opentab.presentation.formatting import (
     clip_tail,
     cost_bar,
     display_width,
+    split_cells,
     human_duration,
     human_tokens,
     iso_to_local,
@@ -7050,18 +7051,24 @@ class Renderer:
         frame_chars = set("┏┓┗┛━┃+|")
         frame = curses.color_pair(4)
         active_frame = curses.color_pair(6) | curses.A_BOLD
-        for i, line in enumerate(lines[scroll : scroll + h]):
+        for i, text_line in enumerate(lines[scroll : scroll + h]):
             ly = y + i
             index = scroll + i
+            # Columns are terminal cells; a wide title glyph takes two of them.
+            cells = split_cells(text_line)
+
+            def at(start: int, length: int, cells: list[str] = cells) -> str:
+                return "".join(cells[max(0, start) : max(0, start + length)])
+
             # Frames grey, body copy in ink: split each line into runs of the two.
             x = 0
-            for is_frame, run in groupby(line[:width], key=lambda ch: ch in frame_chars):
-                text = "".join(run)
-                self.write(stdscr, ly, x, text, frame if is_frame else curses.A_NORMAL)
-                x += len(text)
+            for is_frame, run in groupby(cells[:width], key=lambda ch: ch in frame_chars):
+                run = list(run)
+                self.write(stdscr, ly, x, "".join(run), frame if is_frame else curses.A_NORMAL)
+                x += len(run)
             for k, item in enumerate(items):
                 if item.line == index:
-                    cell = line[item.column : item.column + item.length]
+                    cell = at(item.column, item.length)
                     self.write_rich(stdscr, ly, item.column, cell)
                     self._add_rows_region(
                         "homerow", ly, item.column, item.column + item.length - 1, k, 1
@@ -7071,14 +7078,14 @@ class Renderer:
                 if sel is None or box.panel != sel.panel or not box.top <= index <= box.bottom:
                     continue
                 if index in (box.top, box.bottom):
-                    edge = line[box.left : box.right + 1]
+                    edge = at(box.left, box.right + 1 - box.left)
                     self.write(stdscr, ly, box.left, edge, active_frame)
                 else:
-                    self.write(stdscr, ly, box.left, line[box.left], active_frame)
-                    self.write(stdscr, ly, box.right, line[box.right], active_frame)
+                    self.write(stdscr, ly, box.left, at(box.left, 1), active_frame)
+                    self.write(stdscr, ly, box.right, at(box.right, 1), active_frame)
             for span in layout.spans:
                 if span.line == index:
-                    text = line[span.column : span.column + span.length]
+                    text = at(span.column, span.length)
                     role = span.role
                     attr = roles.get(role, 0)
                     if role == "title" and any(
@@ -7091,7 +7098,7 @@ class Renderer:
                         attr = active_frame  # the active title matches its border
                     self.write(stdscr, ly, span.column, text, attr)
             if sel is not None and sel.line == index:
-                text = line[sel.column : sel.column + sel.length]
+                text = at(sel.column, sel.length)
                 attr = curses.color_pair(6) | curses.A_BOLD | curses.A_REVERSE
                 self.write(stdscr, ly, sel.column, text, attr)
 
