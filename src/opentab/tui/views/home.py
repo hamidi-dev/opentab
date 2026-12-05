@@ -334,6 +334,28 @@ def plan_gauges(report: Mapping | None, now: float) -> tuple[PlanGauge, ...]:
     return tuple(out)
 
 
+def demo_plans_report(now: float) -> dict:
+    """An invented plan for demo mode: a weekly meter that runs out before it resets."""
+    return {
+        "plans": [
+            {
+                "vendor": "ChatGPT",
+                "tier": "plus",
+                "limits": [
+                    {
+                        "limit": "7d",
+                        "used_pct": 71.0,
+                        "used_pct_estimate": 74.0,
+                        "resets_at": now + 2.5 * 86400,
+                        "pace": {"hits_limit_at": now + 1.6 * 86400},
+                    },
+                    {"limit": "5h", "used_pct": 38.0, "resets_at": now + 2.2 * 3600},
+                ],
+            }
+        ]
+    }
+
+
 def find_outliers(
     sessions: Sequence[HomeSession],
     daily: Mapping[str, float],

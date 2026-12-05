@@ -13,7 +13,8 @@ OpenTab opens on **Home**, a cockpit over a dashboard, in five numbered panels:
 
 - **[1] Now**: sessions active in the last 20 minutes with model, turns, cost,
   context fill and roughly how many turns until the window is full; subscription
-  plan meters when plan data is available; today's spend against a usual day, the
+  plan meters (ChatGPT's 5-hour and weekly percent, read from the latest Codex
+  session; Claude Code records none); today's spend against a usual day, the
   burn per worked hour and today's cache hit rate.
 - **[2] Last 30 days**: a bar chart with a dashed usual-day line and a day cursor,
   then the week, month and this month's pace against your usual.

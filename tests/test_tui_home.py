@@ -366,3 +366,24 @@ def test_tab_steps_through_panels_and_wraps():
     assert app.home_selected().panel == panels[0]  # wraps
     app.handle_key(None, ot.curses.KEY_BTAB)
     assert app.home_selected().panel == panels[-1]
+
+
+def test_plan_meter_shows_in_now_and_demo_plan_alerts():
+    layout = home_views.home_layout(
+        _cockpit(
+            plans=home_views.plan_gauges(
+                home_views.demo_plans_report(NOW.timestamp()), NOW.timestamp()
+            )
+        ),
+        120,
+    )
+    text = "\n".join(layout.lines)
+    assert "Plus" in text and "~ 74%" in text and "resets 2d" in text and "runs out" in text
+    app = _home_app()
+    app.store.demo = True
+    try:
+        report = app.home_plans_report()
+        assert report is app.home_plans_report()  # cached: the cockpit memo stays warm
+        assert report["plans"][0]["tier"] == "plus"
+    finally:
+        app.store.demo = False

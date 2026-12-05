@@ -1917,3 +1917,39 @@ def test_codex_node_prompt_refuses_conflicting_resumed_parent_claims():
         for root in (first, second):
             assert store.node_timeline(root, child) is None
             assert store.node_turn_content(root, child) == {}
+
+
+def test_latest_codex_rate_limits_reads_only_the_newest_meter():
+    import json
+    import os
+    import tempfile
+    import time
+
+    from opentab.stores.codex import latest_codex_rate_limits
+
+    def line(pct, week, plan="plus"):
+        limits = {
+            "primary": {"used_percent": pct, "window_minutes": 300, "resets_at": 1800000000},
+            "secondary": {"used_percent": week, "window_minutes": 10080, "resets_at": 1800500000},
+            "plan_type": plan,
+        }
+        payload = {"type": "token_count", "rate_limits": limits}
+        return json.dumps({"timestamp": "2026-06-20T10:00:00Z", "payload": payload})
+
+    with tempfile.TemporaryDirectory() as root:
+        day = os.path.join(root, "2026", "06", "20")
+        os.makedirs(day)
+        old = os.path.join(day, "rollout-old.jsonl")
+        new = os.path.join(day, "rollout-new.jsonl")
+        with open(old, "w") as fh:
+            fh.write(line(90, 90) + "\n")
+        with open(new, "w") as fh:
+            fh.write(line(10, 20) + "\n" + line(12, 22) + "\n" + '{"truncated":' + "\n")
+        now = time.time()
+        os.utime(old, (now - 60, now - 60))
+        os.utime(new, (now, now))
+        report = latest_codex_rate_limits(root)
+        plan = report["plans"][0]
+        assert plan["tier"] == "plus" and plan["vendor"] == "ChatGPT"
+        assert [(m["limit"], m["used_pct"]) for m in plan["limits"]] == [("5h", 12.0), ("7d", 22.0)]
+        assert latest_codex_rate_limits(os.path.join(root, "missing")) is None
