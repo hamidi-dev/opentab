@@ -606,3 +606,20 @@ def test_the_newer_chatgpt_reading_wins_between_rollout_and_endpoint():
     ):
         app._home_plans_cache = None
         assert app.home_plans_report()["plans"] == [endpoint]  # 11:00Z beats 10:00Z
+
+
+def test_a_stale_meter_with_live_limits_off_says_how_to_read_it_live():
+    app = _limits_app({"codex": "plus"}, codex="off")
+    app.args.codex_dir = "/nowhere"
+    old = {
+        "vendor": "ChatGPT",
+        "tier": "plus",
+        "limits": [{"limit": "5h", "used_pct": 8.0, "resets_at": None}],
+        "observed_at": 1.0,
+    }
+    with patch("opentab.stores.codex.latest_codex_rate_limits", lambda _d: {"plans": [old]}):
+        app._home_plans_cache = None
+        assert "a reads it live" in _draw(app)
+        app.reload = lambda quiet=False: None
+        app.handle_key(None, ord("r"))
+    assert any("ChatGPT only moves when Codex runs" in t.text for t in app.toasts)

@@ -992,6 +992,13 @@ class App:
         _ts, error = plan_readings.last_attempt(provider=provider)
         return shorten(error, 30) if error else ""
 
+    def usage_stale_hint(self, vendor: str) -> str:
+        """Under a stale meter whose live read is off: the key that turns it on."""
+        provider = self._usage_provider(f"plan:{vendor}")
+        if provider is None or not self.usage_note(provider).endswith("shows its limits"):
+            return ""
+        return f"{self.keymap.label('home', 'plan_limits')} reads it live"
+
     def maybe_prompt_plan_limits(self) -> None:
         # Once per run, on Home, for each subscription login never answered, unless a
         # "remind me later" is still running. Never in demo or under --no-state.
@@ -1077,6 +1084,15 @@ class App:
         self._usage_job_manual = manual
         self._usage_job = threading.Thread(target=work, name="opentab-plan-limits", daemon=True)
         self._usage_job.start()
+
+    def _hint_stale_plans(self) -> None:
+        # `r` re-reads files; a stale meter with live limits off cannot move from that.
+        stale = [p for p in self.home_cockpit().plans if p.stale and p.hint]
+        key = self.keymap.label("home", "plan_limits")
+        for plan in stale:
+            provider = self._usage_provider(f"plan:{plan.vendor}") or ""
+            tool = self.USAGE_PROVIDERS.get(provider, (None, "", "its tool"))[2]
+            self.notify(f"{plan.vendor} only moves when {tool} runs — {key} reads it live")
 
     def _usage_job_poll(self) -> None:
         job = self._usage_job
@@ -1256,7 +1272,10 @@ class App:
             for x in newest[: home_views.LIVE_LIMIT]
             if home_views.is_live(x, now)
         )
-        plans = home_views.plan_gauges(self.home_plans_report(), time.time())
+        plans = tuple(
+            replace(p, hint=self.usage_stale_hint(p.vendor))
+            for p in home_views.plan_gauges(self.home_plans_report(), time.time())
+        )
         models = None
         cache_hit = cache_usual = None
         cache_prompt = 0
@@ -1499,6 +1518,7 @@ class App:
             self.reload()
             self._home_refreshed = time.monotonic()
             self.refresh_plan_limits(manual=True)
+            self._hint_stale_plans()
         elif act == "plan_limits":
             self.offer_plan_limits()
         return True  # everything else is swallowed, like the other overlays

@@ -92,6 +92,7 @@ class PlanGauge:
     vendor: str = ""  # "ChatGPT", "Claude"
     observed: str = ""  # age of the reading: "12m ago", "just now"
     stale: bool = False  # the reading is old enough that the meter may have moved
+    hint: str = ""  # a dim line under a stale meter: how to read it live
 
     @property
     def label(self) -> str:
@@ -760,6 +761,12 @@ def _plans_tile(
         if plan.runs_out:
             text = f"runs out {plan.runs_out}"
             tile.add(text, spans=[(0, len(text), "alert")])
+        if plan.hint and plan.stale:
+            tile.add(
+                plan.hint,
+                ("note", f"plan:{plan.vendor}:usage", f"{open_key} sets up live limits"),
+                spans=[(0, len(plan.hint), "dim")],
+            )
     return tile
 
 
