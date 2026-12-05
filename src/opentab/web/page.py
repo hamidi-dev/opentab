@@ -4420,7 +4420,7 @@ const HOME = { open: false, index: 0, day: 29, retHash: null, zoom: null, shown:
 const H_WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 // Home's widgets at their default sizes (views.home.WIDGETS); the payload carries the
 // shown ones as [widget, size] in the order and sizes chosen with e in the terminal app.
-const H_DEFAULT = [['now', 'full'], ['plans', 'side'], ['days', '2/3'], ['models', '1/3'], ['projects', '1/3'], ['look', '2/3'], ['month', '1/3'], ['tokens', '1/3'], ['averages', '1/3']];
+const H_DEFAULT = [['now', '2/3'], ['plans', '1/3'], ['days', '2/3'], ['models', '1/3'], ['projects', '1/3'], ['look', '2/3'], ['month', '1/3'], ['tokens', '1/3'], ['averages', '1/3']];
 const H_SIZES = { full: 6, '2/3': 4, '1/2': 3, '1/3': 2 };
 const H_EXTRA = ['today', 'machines', 'calendar', 'harnesses', 'rhythm'];  // off by default
 const H_FIXED = { calendarWeeks: 53, averageDays: 30, rhythmDays: 84, heatLevels: 4 };
@@ -4687,25 +4687,18 @@ function homeGo(cell) {
   }
 }
 // Flow the shown widgets as views.home.pack_rows does: shares fill a row in order and
-// split its width by size; "side" sits beside a row holding one full widget. Narrow
-// screens stack (CSS); minimum widths are left to the browser's flex layout.
+// split all of the row's width by size. Narrow screens stack (CSS); minimum widths are
+// left to the browser's flex layout.
 function homeRows(shown, tiles) {
   const rows = [];
   let used = 0;
   for (const [k, size] of shown) {
     const row = rows[rows.length - 1];
-    if (size === 'side') {
-      if (row && row.length === 1 && row[0][1] === 'full') row.push([k, 'side']);
-      else rows.push([[k, 'full']]);
-      used = 6;
-      continue;
-    }
     const units = H_SIZES[size] || 6;
     if (row && used + units <= 6 && row.every(([, s]) => s in H_SIZES)) { row.push([k, size]); used += units; }
     else { rows.push([[k, size]]); used = units; }
   }
   return rows.map(row => {
-    if (row.some(([, s]) => s === 'side')) return h('div', { class: 'hm-top' }, tiles[row[0][0]](), tiles[row[1][0]]());
     return h('div', { class: 'hm-flow' }, ...row.map(([k, s]) => {
       const el = tiles[k]();
       el.style.flex = (H_SIZES[s] || 6) + ' 1 0';

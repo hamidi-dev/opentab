@@ -184,7 +184,7 @@ def test_today_panel_draws_lanes_on_an_hour_axis_and_opens_sessions():
         (_at(13, 0), _at(14, 55)),
         live=True,
     )
-    widgets = [("now", "full"), ("plans", "side"), ("today", "full")]  # Today is opt-in
+    widgets = [("now", "2/3"), ("plans", "1/3"), ("today", "full")]  # Today is opt-in
     layout = home_views.home_layout(
         _cockpit(lanes=(b, a)), 120, keys={"select": "Enter"}, widgets=widgets
     )
@@ -260,7 +260,7 @@ def test_widget_order_keeps_saved_order_pins_now_and_adds_new_widgets():
         "garbage",
     ]
     order = home_views.widget_order(saved)
-    assert order[:3] == (("now", True, "full"), ("look", True, "1/2"), ("models", False, "1/3"))
+    assert order[:3] == (("now", True, "2/3"), ("look", True, "1/2"), ("models", False, "1/3"))
     assert {slot.key for slot in order} == set(home_views.WIDGET_BY_KEY)  # the rest join
     assert order[-1] == ("rhythm", False, "1/2")  # the opt-in panels join hidden, at the end
     hidden = {"today", "machines", *OPT_IN}
@@ -355,10 +355,10 @@ def test_layout_flows_the_chosen_widgets_and_numbers_what_shows():
     assert boxes[2].top == boxes[3].top and boxes[2].right + 1 == boxes[3].left  # ⅓ + ⅔
     assert (boxes[2].right + 1, boxes[3].right + 1) == (50, 150)
     assert boxes[4].left == 0 and boxes[4].right == 149  # a lone half takes the row
-    narrow = home_views.home_layout(c, 80, widgets=[("now", "full"), ("plans", "side")])
+    narrow = home_views.home_layout(c, 80, widgets=[("now", "2/3"), ("plans", "1/3")])
     assert all(b.left == 0 for b in narrow.boxes)  # nothing side by side on 80 columns
     bare = home_views.home_layout(
-        _cockpit(), 140, widgets=[("now", "full"), ("plans", "side"), ("look", "1/2")]
+        _cockpit(), 140, widgets=[("now", "2/3"), ("plans", "1/3"), ("look", "1/2")]
     )
     assert "PLANS" not in "\n".join(bare.lines)  # no plan data, no panel, no number gap
     assert "[2] WORTH A LOOK" in "\n".join(bare.lines)
@@ -370,7 +370,7 @@ def test_e_picker_hides_moves_and_saves_home_panels():
     app.handle_key(None, ord("e"))
     assert app.home_widget_menu and "Home, top to bottom" in _draw(app)
     app.handle_key(None, ord(" "))  # Now is pinned: refused
-    assert app.home_widget_draft[0] == ("now", True, "full")
+    assert app.home_widget_draft[0] == ("now", True, "2/3")
     app.handle_key(None, ord("j"))
     app.handle_key(None, ord("K"))  # nothing moves above Now
     assert app.home_widget_draft[1].key == "plans"
@@ -413,8 +413,10 @@ def test_pack_rows_fills_rows_by_share_and_respects_minimum_widths():
     assert pack([("models", "1/3"), ("look", "1/2")], 150) == [[("models", 60), ("look", 90)]]
     # 100 columns: a third (33) is under Models' minimum, so it gets a row of its own.
     assert pack([("days", "2/3"), ("models", "1/3")], 100) == [[("days", 100)], [("models", 100)]]
-    assert pack([("now", "full"), ("plans", "side")], 150) == [[("now", 110), ("plans", 40)]]
-    assert pack([("models", "1/3"), ("plans", "side")], 150)[1] == [("plans", 150)]
+    # NOW and PLANS are ordinary shares: ⅔ and ⅓ of the row, and NOW alone fills it.
+    assert pack([("now", "2/3"), ("plans", "1/3")], 150) == [[("now", 100), ("plans", 50)]]
+    assert pack([("now", "2/3")], 150) == [[("now", 150)]]
+    assert pack([("now", "2/3"), ("plans", "1/3")], 100) == [[("now", 100)], [("plans", 100)]]
 
 
 def test_picker_resizes_within_each_widgets_sizes_and_previews_it():

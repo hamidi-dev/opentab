@@ -50,7 +50,6 @@ CHART_ROWS = 4
 CHART_DAYS = 30
 TWO_COLUMNS_MIN = 96
 ALERT_LIMIT = 4
-PLANS_WIDTH = 40
 LANE_LIMIT = 6
 # A maximised panel (+ on Home) shows every row; the renderer scrolls past the screen.
 ZOOM_LIMIT = 10_000
@@ -100,7 +99,7 @@ ASCII_GLYPHS = {
 
 # Widget sizes in sixths of a row: thirds, halves and two-thirds share one grid.
 SIZES = {"full": 6, "2/3": 4, "1/2": 3, "1/3": 2}
-SIZE_MARKS = {"full": "full", "2/3": "⅔", "1/2": "½", "1/3": "⅓", "side": "beside"}
+SIZE_MARKS = {"full": "full", "2/3": "⅔", "1/2": "½", "1/3": "⅓"}
 LISTS = ("full", "2/3", "1/2", "1/3")
 
 
@@ -110,7 +109,7 @@ class Widget:
 
     key: str  # saved in state.json; never rename one
     name: str  # the panel title
-    sizes: tuple[str, ...]  # what it can take, widest first; "side" sits beside the row above
+    sizes: tuple[str, ...]  # the shares of a row it can take, widest first
     size: str  # the default
     label: str  # what the picker calls it
     min_width: int = 0  # narrower than this, it takes a wider share or a row of its own
@@ -118,8 +117,10 @@ class Widget:
 
 
 WIDGETS = (
-    Widget("now", "NOW", ("full",), "full", "Now: today's spend and running sessions"),
-    Widget("plans", "PLANS", ("side",), "side", "Plans: subscription limit meters"),
+    Widget(
+        "now", "NOW", ("full", "2/3", "1/2"), "2/3", "Now: today's spend and running sessions", 56
+    ),
+    Widget("plans", "PLANS", ("2/3", "1/2", "1/3"), "1/3", "Plans: subscription limit meters", 36),
     Widget("days", "LAST 30 DAYS", LISTS, "2/3", "Last 30 days: chart and pace", 36),
     Widget("models", "MODELS", LISTS, "1/3", "Models: spend by model", 38),
     Widget("projects", "PROJECTS", LISTS, "1/3", "Projects: spend by project", 38),
@@ -234,20 +235,14 @@ def resize(slot: Slot, step: int) -> Slot:
 def pack_rows(slots: Sequence[tuple[str, str]], width: int) -> list[list[tuple[str, int]]]:
     """Rows of (widget, columns): shares fill a row in order, the last row's slack and
     any leftover go to its panels, and a share narrower than its widget's minimum
-    starts a row instead. "side" sits beside a row holding one full widget; on a
-    narrow screen every panel takes the whole width."""
+    starts a row instead. A row's panels split all of its width, so a ⅔ NOW alone (no
+    plan data, so no PLANS) still fills it. On a narrow screen every panel takes the
+    whole width."""
     rows: list[list[tuple[str, str]]] = []
     used = 0
     for key, size in slots:
         if width < TWO_COLUMNS_MIN:
             rows.append([(key, "full")])
-            continue
-        if size == "side":
-            if rows and len(rows[-1]) == 1 and rows[-1][0][1] == "full":
-                rows[-1].append((key, "side"))
-            else:
-                rows.append([(key, "full")])
-            used = 6
             continue
         units = SIZES.get(size, 6)
         row = rows[-1] if rows else []
@@ -268,9 +263,6 @@ def pack_rows(slots: Sequence[tuple[str, str]], width: int) -> list[list[tuple[s
             used = units
     out = []
     for row in rows:
-        if any(s == "side" for _k, s in row):
-            out.append([(row[0][0], width - PLANS_WIDTH), (row[1][0], PLANS_WIDTH)])
-            continue
         total = sum(SIZES.get(s, 6) for _k, s in row)
         widths = [width * SIZES.get(s, 6) // total for _k, s in row]
         widths[-1] += width - sum(widths)
@@ -1486,7 +1478,7 @@ def _now_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
     frac = (c.today / c.usual_day) if c.usual_day else 0.0
     head = f"today {cash(c.today):>10}  "
     gauge = meter(min(frac, 1.0), gauge_w)
-    # Longest wording that fits the tile: a narrow NOW (beside PLANS) drops words first.
+    # Longest wording that fits the tile: a narrow NOW (⅔ or ½ of a row) drops words first.
     burn_v = cash(c.burn) if c.burn is not None else "—"
     cache_v = f"{c.cache_hit:.0%}" if c.cache_hit is not None else "—"
     pct = f"{frac:.0%}" if c.usual_day else ""
@@ -2084,7 +2076,11 @@ def _shown(c: Cockpit, widgets: Sequence[tuple[str, str]] | None) -> list[tuple[
         widgets if widgets is not None else [(w.key, w.size) for w in WIDGETS if w.default_show]
     )
     shown = [(k, size) for k, size in chosen if k in WIDGET_BY_KEY]
-    shown = [(PINNED_WIDGET, "full")] + [(k, z) for k, z in shown if k != PINNED_WIDGET]
+    # Now always shows, first, at the size chosen for it (or its default).
+    pinned = WIDGET_BY_KEY[PINNED_WIDGET]
+    size = next((z for k, z in shown if k == PINNED_WIDGET), pinned.size)
+    size = size if size in pinned.sizes else pinned.size
+    shown = [(PINNED_WIDGET, size)] + [(k, z) for k, z in shown if k != PINNED_WIDGET]
     # No plan data, no PLANS panel (and no gap in the numbering).
     return [(k, z) for k, z in shown if k != "plans" or c.plans or c.plan_notes]
 
