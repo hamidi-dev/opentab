@@ -6841,6 +6841,7 @@ class Renderer:
         "output": "Output price",
         "cache_read": "Cache-read price",
         "cache_write": "Cache-write price",
+        "window": "Context window (largest offered)",
         "name": "Name",
         "count": "Count",
     }

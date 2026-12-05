@@ -18,12 +18,18 @@ PRICE_SORT_COLUMNS = (
     ("output", "output"),
     ("cache_read", "cacheR"),
     ("cache_write", "cacheW"),
+    ("window", "ctx"),
 )
 PRICE_COL_W = 8
+PRICE_CTX_W = 5  # "500k", "1.05M", or "—" when the card names no window
 PRICE_EFF_W = 9
 PRICE_USE_BAR = 5
 PRICE_USE_W = PRICE_USE_BAR + 4
 PRICE_BLOCK_W = PRICE_EFF_W + 2 + PRICE_USE_W + 2 + PRICE_COL_W * 4 + 3
+PRICE_CTX_BLOCK = 1 + PRICE_CTX_W
+# The ctx column shows only while model names still get this much: on a narrow
+# terminal the name matters more than the window.
+PRICE_NAME_MIN_W = 20
 # Room kept for the route/tier tag once names have PRICE_NAME_KEEP_W: one long
 # catalog name must not push every tag offscreen.
 PRICE_TAG_MIN_W = 20
@@ -149,9 +155,34 @@ def raw_cells(entry) -> list[str]:
     ]
 
 
-def core_text(entry, name_width: int, peak: float) -> str:
+def window_of(entry) -> int:
+    """The largest context window the row's card publishes (0 when it names none).
+
+    The catalog's maximum: a harness can run a smaller one (Grok's 256k default for a
+    model that offers 500k); the session records that choice, not this table.
+    """
+    size = (getattr(entry, "card", None) or {}).get("context")
+    return int(size) if isinstance(size, (int, float)) and not isinstance(size, bool) else 0
+
+
+def show_window(width: int) -> bool:
+    return width - PRICE_BLOCK_W - PRICE_CTX_BLOCK - 3 >= PRICE_NAME_MIN_W
+
+
+def block_width(window: bool) -> int:
+    return PRICE_BLOCK_W + (PRICE_CTX_BLOCK if window else 0)
+
+
+def window_cell(entry) -> str:
+    size = window_of(entry)
+    return context_label(size) if size > 0 else "—"
+
+
+def core_text(entry, name_width: int, peak: float, window: bool = False) -> str:
     name = f"★ {entry.bare}" if getattr(entry, "pinned", False) else entry.bare
     cells = " ".join(f"{cell:>{PRICE_COL_W}}" for cell in raw_cells(entry))
+    if window:
+        cells += f" {window_cell(entry):>{PRICE_CTX_W}}"
     return (
         f"{pad(shorten(name, name_width), name_width)}  "
         f"{eff_cell(entry):>{PRICE_EFF_W}}  "
@@ -165,14 +196,16 @@ def _column_head(key: str, label: str, width: int, sort: str, descending: bool, 
     return f"{label:<{width}}" if left else f"{label:>{width}}"
 
 
-def header_text(name_width: int, sort: str, descending: bool) -> str:
+def header_text(name_width: int, sort: str, descending: bool, window: bool = False) -> str:
     model = f"model {'v' if descending else '^'}" if sort == "model" else "model"
     eff = _column_head("eff", "eff $/M", PRICE_EFF_W, sort, descending)
     use = _column_head("use", "use", PRICE_USE_W, sort, descending, left=True)
     cells = " ".join(
         _column_head(key, label, PRICE_COL_W, sort, descending)
-        for key, label in PRICE_SORT_COLUMNS[3:]
+        for key, label in PRICE_SORT_COLUMNS[3:7]
     )
+    if window:
+        cells += " " + _column_head("window", "ctx", PRICE_CTX_W, sort, descending)
     return f"{model:{name_width}}  {eff}  {use}  {cells}"
 
 
@@ -192,7 +225,7 @@ def name_width(entries: Sequence, width: int) -> int:
     widest = max(
         len(entry.bare) + (2 if getattr(entry, "pinned", False) else 0) for entry in entries
     )
-    room = width - PRICE_BLOCK_W - 3
+    room = width - block_width(show_window(width)) - 3
     return min(widest, max(12, room - PRICE_TAG_MIN_W, min(room, PRICE_NAME_KEEP_W)))
 
 
@@ -344,9 +377,10 @@ def _render_rows(entries: Sequence, view: str) -> list[tuple]:
 
 
 def _model_row(entry, index: int, selected: int, width: int, namew: int, peak: float, ranges, view):
-    core = core_text(entry, namew, peak)
+    window = show_window(width)
+    core = core_text(entry, namew, peak, window)
     tag = entry_tag(entry, view)
-    tag_x = namew + 2 + PRICE_BLOCK_W + 2
+    tag_x = namew + 2 + block_width(window) + 2
     spans = []
     is_selected = index == selected
     if tag and tag_x < width:
@@ -400,7 +434,7 @@ def table_layout(
     if not entries:
         return PriceTableLayout(intro, None, (), (), 0, 0, None, empty_message(query, view))
     namew = name_width(entries, width)
-    header = header_text(namew, sort, descending)
+    header = header_text(namew, sort, descending, show_window(width))
     selected = max(0, min(selection, len(entries) - 1))
     render_rows = _render_rows(entries, view)
     selected_row = next(
@@ -453,13 +487,13 @@ def table_lines(
         return lines
     namew = name_width(entries, width)
     peak = use_peak(entries)
-    lines.append(header_text(namew, sort, descending))
+    lines.append(header_text(namew, sort, descending, show_window(width)))
     for item in _render_rows(entries, view):
         if item[0] == "header":
             lines.append(f"▸ {item[1]}")
         else:
             entry = item[2]
-            core = core_text(entry, namew, peak)
+            core = core_text(entry, namew, peak, show_window(width))
             tag = entry_tag(entry, view)
             lines.append(f"{core}  {tag}" if tag else core)
     return lines

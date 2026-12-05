@@ -6,8 +6,8 @@ from opentab.tui.views import prices
 
 Entry = namedtuple(
     "Entry",
-    "bare canon family routes spend group share price eff approx status pinned",
-    defaults=("", False),
+    "bare canon family routes spend group share price eff approx status pinned card",
+    defaults=("", False, None),
 )
 
 
@@ -60,6 +60,7 @@ def test_price_view_is_pure_and_returns_semantic_local_geometry():
         "output",
         "cache_read",
         "cache_write",
+        "window",  # 100 columns leave the names room for the ctx column
     }
     assert result.rows[0].entry_index == 0
     assert result.rows[0].selected
@@ -124,13 +125,15 @@ def test_boundary_widths_keep_core_tag_and_heat_as_separate_paint_operations():
     for width in range(58, 111):
         namew = prices.name_width(entries, width)
         peak = prices.use_peak(entries)
-        tag_x = namew + 2 + prices.PRICE_BLOCK_W + 2
+        window = prices.show_window(width)
+        tag_x = namew + 2 + prices.block_width(window) + 2
         for selected in (0, 1):
             result = layout(entries, width=width, selection=selected, visible=3)
             rows = {row.entry_index: row for row in result.rows if row.kind == "model"}
             for index, item in enumerate(entries):
                 row = rows[index]
-                expected_core = pad(shorten(prices.core_text(item, namew, peak), width), width)
+                core = prices.core_text(item, namew, peak, window)
+                expected_core = pad(shorten(core, width), width)
                 assert row.text == expected_core
                 assert row.selected is (index == selected)
 
@@ -322,3 +325,15 @@ def test_card_lines_show_rates_tiers_exposure_facts_and_a_meaningfully_cheaper_r
         assert not any(
             ln.startswith("Cheapest") for ln in prices.card_lines(card_entry({}), cheapest=cheapest)
         )
+
+
+def test_the_ctx_column_shows_the_card_window_only_where_names_keep_room():
+    wide = entry("grok-4.7", 2.0)._replace(card={"context": 500_000})
+    bare = entry("mystery", 1.0)
+    assert prices.window_cell(wide) == "500k" and prices.window_cell(bare) == "—"
+    assert prices.window_of(bare) == 0
+    result = layout([wide, bare], width=120)
+    assert "ctx" in result.header and "500k" in result.rows[0].text
+    narrow = layout([wide, bare], width=80)
+    assert "ctx" not in narrow.header  # the model name keeps the columns instead
+    assert not prices.show_window(80) and prices.show_window(120)

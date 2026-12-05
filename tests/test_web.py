@@ -3292,7 +3292,8 @@ def test_web_turns_carry_the_cached_share_and_keep_the_table_rectangular():
     js = _js_source()
     assert "h('th', { class: 'r' }, 'Cached')" in js
     assert "colspan: 6" not in js  # the turn table's full-width rows all widened
-    assert js.count("colspan: 7") >= 3  # prompt-full, compaction, expiry
+    # compaction and both expiry rows span the derived width, never a literal
+    assert js.count("colspan: span") >= 3
 
 
 def test_web_cached_share_is_gated_like_every_other_per_request_reading():

@@ -1493,3 +1493,11 @@ def test_grok_build_fast_scales_context_tiers_and_the_card_it_shows():
     card = ot.model_card_info("grok-4.7-build-fast")
     base_card = ot.model_card_info("grok-4.7")
     assert [t[1] for t in card["tiers"]] == [tuple(v * 2 for v in t[1]) for t in base_card["tiers"]]
+
+
+def test_a_price_card_carries_the_listed_window_and_never_a_guessed_one():
+    from opentab.accounting.pricing import listed_context_window, model_card_info
+
+    assert model_card_info("grok-4.7")["context"] == 500_000  # the P table's ctx column
+    assert listed_context_window("not-a-real-model-x") is None
+    assert "context" not in model_card_info("not-a-real-model-x")  # no invented 200k

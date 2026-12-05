@@ -130,6 +130,7 @@ from opentab.tui.range_picker import FOCUSES, PRESETS, RangePicker
 from opentab.tui.renderer import Renderer
 from opentab.tui.search_workspace import SearchWorkspace
 from opentab.tui.views import home as home_views
+from opentab.tui.views import prices as price_view
 from opentab.tui.work_workspace import WorkWorkspace
 from opentab.util import (
     DULL_AGENT_NAMES,
@@ -374,7 +375,16 @@ class App:
         "agent",
         "depth",
     )
-    prices_sort_options = ("model", "eff", "use", "input", "output", "cache_read", "cache_write")
+    prices_sort_options = (
+        "model",
+        "eff",
+        "use",
+        "input",
+        "output",
+        "cache_read",
+        "cache_write",
+        "window",
+    )
     # A ranked tab offers only visible columns; cost is the common fallback.
     _TREND_SORT_COLUMNS = {
         "Models": ("cost", "name"),
@@ -6841,6 +6851,8 @@ class App:
             return sorted(by_spend, key=lambda e: e.eff, reverse=desc)
         if key == "use":
             return sorted(by_spend, key=lambda e: e.share, reverse=desc)
+        if key == "window":
+            return sorted(by_spend, key=price_view.window_of, reverse=desc)
         col = self._PRICE_COLUMN_INDEX[key]
         return sorted(by_spend, key=lambda e: e.price[col], reverse=desc)
 

@@ -199,6 +199,7 @@ suffixes).
 | **eff $/M** | List rates blended at **your** overall token mix, cheapest first. A missing cache-read rate is never treated as free: those reads use the input rate and the value gets a `~` |
 | **use** | Your share of tokens, as a bar |
 | input / output / cache-read / cache-write | The raw list rates, shaded green to red per column; `—` when missing |
+| **ctx** | The largest context window the model's card offers (`—` when it names none). A harness can run less: Grok defaults grok-4.7 to 256k of its 500k. Hidden when the terminal is too narrow to keep model names readable |
 
 The table covers all time, regardless of the selected range. It leaves out ignored
 sessions and projects; press `I` to include them, also in the browse totals.
