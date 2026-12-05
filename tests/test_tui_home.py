@@ -1,13 +1,15 @@
+import json
 import os
 import tempfile
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from unittest.mock import patch
 
 import opentab as ot
 from opentab.presentation.formatting import display_width
 from opentab.tui.views import home as home_views
 
-from tests._support import FakeScreen, _model_row, app_with, screen_text, workflow
+from tests._support import FakeScreen, _model_row, app_with, fleet_app, screen_text, workflow
 
 NOW = datetime(2026, 6, 20, 15, 0, 0)
 TODAY = NOW.date()
@@ -253,9 +255,85 @@ def test_widget_order_keeps_saved_order_pins_now_and_adds_new_widgets():
     order = home_views.widget_order(saved)
     assert order[:3] == (("now", True, "full"), ("look", True, "1/2"), ("models", False, "1/3"))
     assert {slot.key for slot in order} == set(home_views.WIDGET_BY_KEY)  # the rest join
+    assert order[-1] == ("machines", False, "1/3")
+    assert all(slot.show for slot in home_views.widget_order([]) if slot.key != "machines")
     kept = home_views.save_widget_order(order, saved)
     assert {"widget": "from-the-future", "show": True} in kept and "garbage" in kept
     assert home_views.widget_order(kept) == order
+
+
+def test_home_machines_narrow_layout_keeps_age_and_zoom_exposes_all_rows():
+    c = _cockpit(
+        machines=(
+            home_views.HomeMachine("修復" * 80, "cached", True, NOW.timestamp() - 481),
+            *(home_views.HomeMachine(f"configured-{i}", "never pulled", False) for i in range(6)),
+        )
+    )
+    chosen = [("look", "2/3"), ("machines", "1/3")]
+    assert "machines" not in home_views.shown_widgets(c)
+    wide = home_views.home_layout(c, 150, widgets=chosen)
+    assert wide.boxes[-1].right - wide.boxes[-1].left + 1 == 50
+    narrow = home_views.home_layout(c, 60, widgets=chosen)
+    text = "\n".join(narrow.lines)
+    assert "pulled 8m ago" in text and "never pulled" in text
+    assert all(display_width(line) <= 60 for line in narrow.lines)
+    assert len([it for it in narrow.items if it.kind.startswith("machine")]) == 4
+    zoom = home_views.home_layout(c, 60, widgets=chosen, zoom="machines")
+    assert len(zoom.items) == 7 and [box.widget for box in zoom.boxes] == ["machines"]
+
+
+def test_home_machines_roster_joins_cache_keys_and_filters_loaded_machine():
+    today = date.today().isoformat() + " 01:00:00"
+    remote = "remote label"
+    app = fleet_app({"local": [workflow("l", today)], remote: [workflow("r", today)]})
+    stamp = NOW.timestamp() - 481
+    app.store.machine_meta[remote].update(
+        key="alias/key", pulled_at=stamp, exported_at="1999-01-01"
+    )
+    app.home_widgets = [{"widget": "machines", "show": True}]
+    app.start_view = "time"
+    with tempfile.TemporaryDirectory() as tmp, patch(
+        "opentab.tui.app.paths.config_dir", return_value=tmp
+    ), patch("opentab.tui.app.util.local_machine_name", return_value="local"), patch(
+        "opentab.cli.main._fetch_summary", side_effect=AssertionError("unexpected pull")
+    ):
+        p = Path(tmp)
+        (p / "remotes.json").write_text(
+            json.dumps(
+                {
+                    "machines": {
+                        "alias/key": {"ssh": "private"},
+                        "later": {"url": "https://example.test"},
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        cache = p / "cache"
+        cache.mkdir()
+        app.args.remotes = [str(cache)]
+        for name in ("alias%2Fkey.json", "offline.json"):
+            f = cache / name
+            f.write_text('{"workflows": []}', encoding="utf-8")
+            os.utime(f, (stamp, stamp))
+        rows = {row.name: row for row in app.home_machines()}
+        assert list(rows) == ["local", remote, "later", "offline"]
+        assert rows[remote].freshness(NOW) == rows["offline"].freshness(NOW) == "pulled 8m ago"
+        assert rows["later"].freshness(NOW) == "never pulled"
+        assert not rows["later"].loaded and not rows["offline"].loaded
+        app.home = True
+        app.set_home_zoom("machines")
+        app.home_index = next(i for i, it in enumerate(app.home_items()) if it.key == "later")
+        app.handle_key(None, 10)
+        assert app.home and app.machine_filter is None
+        app.home_index = next(i for i, it in enumerate(app.home_items()) if it.key == remote)
+        app.handle_key(None, 10)
+        assert not app.home and app.view == "browse" and app.machine_filter == {remote}
+        assert [w.id for w in app.all_workflows] == ["r"]
+        app.handle_key(None, 27)
+        assert app.home and app.home_zoom == "machines" and app.home_selected().key == remote
+        app.handle_key(None, 27)
+        assert app.home and app.home_zoom is None
 
 
 def test_layout_flows_the_chosen_widgets_and_numbers_what_shows():
@@ -338,14 +416,16 @@ def test_picker_resizes_within_each_widgets_sizes_and_previews_it():
     app.handle_key(None, ord(">"))  # Now has one size
     assert app.home_widget_draft[0].size == "full"
     app.handle_key(None, ord("G"))
-    assert app.home_widget_draft[-1].key == "look"
+    assert app.home_widget_draft[-1].key == "machines"
+    app.handle_key(None, ord("k"))
+    assert app.home_widget_draft[-2].key == "look"
     app.handle_key(None, ord("<"))
-    assert app.home_widget_draft[-1].size == "1/2"
+    assert app.home_widget_draft[-2].size == "1/2"
     app.handle_key(None, ord("<"))  # Worth a look stops at half
-    assert app.home_widget_draft[-1].size == "1/2"
+    assert app.home_widget_draft[-2].size == "1/2"
     app.handle_key(None, ord(">"))
     app.handle_key(None, ord(">"))
-    assert app.home_widget_draft[-1].size == "full"
+    assert app.home_widget_draft[-2].size == "full"
     look = next(b for b in app.home_layout(150, 60).boxes if b.widget == "look")
     assert (look.left, look.right) == (0, 149)  # the preview already lays it out full
     assert "‹ full ›" in _draw(app, 60, 150)
@@ -810,7 +890,7 @@ def test_layout_numbers_the_panels_and_hints_every_cell():
         _cockpit(plans=_demo_plans()), 140, keys={"select": "Enter", "days": "h/l"}
     )
     text = "\n".join(layout.lines)
-    for n, widget in enumerate(home_views.WIDGETS, 1):  # all shown: numbered in order
+    for n, widget in enumerate((w for w in home_views.WIDGETS if w.default_show), 1):
         assert f"[{n}] {widget.name}" in text
     assert {item.panel for item in layout.items} >= {1, 2, 4, 5, 6}  # TODAY waits for lanes
     assert all(item.hint.startswith("Enter") for item in layout.items)

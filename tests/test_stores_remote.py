@@ -124,6 +124,20 @@ def _write(dir_, name, payload):
     return path
 
 
+def test_remote_cache_pull_age_is_the_local_mtime_not_the_export_clock():
+    with tempfile.TemporaryDirectory() as directory:
+        f = _write(
+            directory,
+            "alias.json",
+            {"label": "remote", "exported_at": "1999-01-01", "workflows": []},
+        )
+        os.utime(f, (1_500_000_000, 1_500_000_000))
+        loaded = ot.RemoteStore([directory]).machine_meta["remote"]
+        assert loaded["pulled_at"] == 1_500_000_000
+        assert loaded["key"] == "alias" and loaded["exported_at"] == "1999-01-01"
+        assert ot.RemoteStore([f]).machine_meta["remote"]["pulled_at"] is None
+
+
 class _FakeExportStore:
     records_cost = False
 

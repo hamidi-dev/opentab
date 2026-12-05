@@ -374,6 +374,8 @@ body.on-home #app,body.on-home #foot{display:none}
 .hm-cell{cursor:pointer}
 .hm-cell.on{background:var(--panel2);box-shadow:inset 2px 0 0 var(--accent)}
 .hm-title{flex:1;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
+.hm-machine .hm-title{min-width:0}
+.hm-machine .hm-dim{flex:none}
 .hm-name{width:40%;overflow:hidden;text-overflow:ellipsis}
 .hm-num{font-variant-numeric:tabular-nums;color:var(--ink);min-width:78px;text-align:right}
 .hm-dim{color:var(--ink2)}
@@ -4370,7 +4372,7 @@ function renderTrends() {
 // --- Home: the cockpit over dashboard tiles (mirrors tui/views/home.py) ---------
 // Cost-mode figures are computed here from the payload, so `$` re-prices them in
 // place; live context, plan meters and retention come precomputed in DATA.home.
-const HOME_DATA = Object.assign({ live: {}, plans: [], retention: [], lanes: [], widgets: null }, DATA.home || {});
+const HOME_DATA = Object.assign({ live: {}, plans: [], retention: [], lanes: [], widgets: null, machines: [] }, DATA.home || {});
 const HOME = { open: false, index: 0, day: 29, retHash: null, zoom: null, shown: [] };
 const H_WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 // Home's widgets at their default sizes (views.home.WIDGETS); the payload carries the
@@ -4562,12 +4564,22 @@ function homeLaneSegs(t, p, live, end) {
 function homeMeter(frac, cls) {
   return h('span', { class: 'hm-meter' + (cls ? ' ' + cls : '') }, h('i', { style: 'width:' + Math.max(0, Math.min(100, frac * 100)) + '%' }));
 }
+function homeMachineStatus(machine, now) {
+  return machine.pulled_at == null ? machine.status
+    : 'pulled ' + relAge(new Date(machine.pulled_at * 1000).toISOString(), now);
+}
 function openHome() { HOME.open = true; HOME.retHash = null; renderHome(); }
 function closeHome() { HOME.open = false; renderHome(); }
 function homeGo(cell) {
   if (cell.kind === 'explorer') { closeHome(); HOME.retHash = null; go('', ''); }
   else if (cell.kind === 'session') { closeHome(); go('s', cell.key); HOME.retHash = '#/s/' + encodeURIComponent(cell.key); }
   else if (cell.kind === 'day') { closeHome(); go('d', cell.key); HOME.retHash = '#/d/' + encodeURIComponent(cell.key); }
+  else if (cell.kind === 'machine') {
+    closeHome(); BROWSE = 'machines'; FOCUS = 'machines';
+    HOME.retHash = '#/M/' + encodeURIComponent(cell.key);
+    if (location.hash === HOME.retHash) { resetScopeState(); render(false); }
+    else go('M', cell.key);
+  } else if (cell.kind === 'machine-info') return;
   else if (cell.kind === 'trends') { openTrends(); TRENDS.tab = cell.key; renderTrends(); }
   else if (cell.kind === 'model' || cell.kind === 'project') {
     openTrends(); TRENDS.tab = cell.kind === 'model' ? 'Models' : 'Projects';
@@ -4616,7 +4628,7 @@ function renderHome() {
   host.hidden = false; host.textContent = '';
   const now = homeNow(), d = homeDigest(W, now), cash = d.cash, costOf = d.est ? (w => w.api) : cost;
   // Panels show in the saved order, numbered as they show; PLANS only with plan data.
-  const known = new Set(H_DEFAULT.map(([k]) => k));
+  const known = new Set([...H_DEFAULT.map(([k]) => k), 'machines']);
   const shown = (HOME_DATA.widgets || H_DEFAULT).filter(([k]) => known.has(k) && (k !== 'plans' || HOME_DATA.plans.length));
   const P = {};
   shown.forEach(([k], i) => { P[k] = i + 1; });
@@ -4776,6 +4788,15 @@ function renderHome() {
     models: () => tile(P.models, 'MODELS · ' + rangeLabel(), ...split(P.models, 'model', d.models, k => k.split('/').pop(), 'Enter opens Trends · Models')),
     projects: () => tile(P.projects, 'PROJECTS · ' + rangeLabel(), ...split(P.projects, 'project', d.projects, k => (Z ? shortPath(k) : projName(k)), 'Enter opens Trends · Projects')),
     look: () => tile(P.look, 'WORTH A LOOK', ...look),
+    machines: () => tile(P.machines, 'MACHINES', ...(HOME_DATA.machines.length
+      ? HOME_DATA.machines.slice(0, all(4)).map(machine => {
+        const row = cell(P.machines, machine.loaded ? 'machine' : 'machine-info', machine.name,
+          machine.loaded ? 'Enter filters the explorer to this machine' : 'No history open for this machine',
+          h('span', { class: 'hm-title', title: machine.name }, machine.name),
+          h('span', { class: 'hm-dim' }, homeMachineStatus(machine, now)));
+        row.classList.add('hm-machine');
+        return row;
+      }) : [h('div', { class: 'hm-dim' }, 'No machine history.')])),
   };
   const panel = h('div', { class: 'hm-panel' + (Z ? ' hm-zoom' : '') },
     // The explorer's mode switch with Home first, as in its sidebar (TUI: the strip).
