@@ -1370,6 +1370,12 @@ class App:
                 self._home_return = True
             else:
                 self.notify("session not in the current scope", "error")
+        elif item.kind == "explorer":
+            # The today line: leave Home for the explorer as it was, on today when the
+            # time view shows it. Esc there does not come back; `.` does.
+            self.home = False
+            if self.view == "browse" and self.browse_mode == "time":
+                self.select_date(item.key)
         elif item.kind in ("day", "chartday"):
             if self.drill_into_date(item.key):
                 self._home_return = True
@@ -9529,6 +9535,17 @@ class App:
                 out.append((w, cost, tokens))
         out.sort(key=lambda r: (r[1], r[2]), reverse=True)
         return self._tag_filtered_usage(out)
+
+    def select_date(self, date: str) -> bool:
+        """Point the time-browse panels at ``date`` without zooming in."""
+        yi = next((i for i, y in enumerate(self.years) if y.year == date[:4]), None)
+        if yi is None or not any(w.created_at[:10] == date for w in self.all_workflows):
+            return False
+        self.focus = "days"
+        self.year_index = yi
+        self.month_index = next((i for i, m in enumerate(self.months) if m.month == date[:7]), 0)
+        self.day_index = next((i for i, d in enumerate(self.panel_days) if d.day == date), 0)
+        return True
 
     def drill_into_date(self, date: str) -> bool:
         # Jump from the Calendar heat map straight into a day's detail: point the

@@ -4506,7 +4506,8 @@ function homeMeter(frac, cls) {
 function openHome() { HOME.open = true; HOME.retHash = null; renderHome(); }
 function closeHome() { HOME.open = false; renderHome(); }
 function homeGo(cell) {
-  if (cell.kind === 'session') { closeHome(); go('s', cell.key); HOME.retHash = '#/s/' + encodeURIComponent(cell.key); }
+  if (cell.kind === 'explorer') { closeHome(); HOME.retHash = null; }
+  else if (cell.kind === 'session') { closeHome(); go('s', cell.key); HOME.retHash = '#/s/' + encodeURIComponent(cell.key); }
   else if (cell.kind === 'day') { closeHome(); go('d', cell.key); HOME.retHash = '#/d/' + encodeURIComponent(cell.key); }
   else if (cell.kind === 'trends') { openTrends(); TRENDS.tab = cell.key; renderTrends(); }
   else if (cell.kind === 'model' || cell.kind === 'project') {
@@ -4539,6 +4540,13 @@ function renderHome() {
     h('h4', null, h('b', null, '[' + n + ']'), ' ' + title), ...kids);
   // [1] NOW
   const nowRows = [];
+  // Today leads NOW and is the cell Home opens on: Enter goes to the explorer.
+  const frac = d.usualDay ? d.today / d.usualDay : 0;
+  nowRows.push(cell(1, 'explorer', d.today_, 'Enter opens the full explorer',
+    h('span', null, 'today'), h('span', { class: 'hm-num' }, cash(d.today)), homeMeter(Math.min(frac, 1), frac > 1.5 ? 'hot' : ''),
+    h('span', { class: 'hm-dim' }, d.usualDay ? Math.round(frac * 100) + '% of a usual day' : 'building your baseline…'),
+    h('span', { class: 'hm-dim' }, d.burn != null ? 'burn ' + cash(d.burn) + '/worked h' : 'burn —'),
+    h('span', { class: 'hm-dim' }, d.cacheHit != null ? 'cache hit ' + Math.round(d.cacheHit * 100) + '%' : 'cache hit —')));
   if (d.live.length) {
     for (const w of d.live) {
       const lv = HOME_DATA.live[w.id] || {};
@@ -4557,12 +4565,6 @@ function renderHome() {
       h('span', { class: 'hm-dim' }, 'Nothing running · last:'), h('span', { class: 'hm-title' }, d.last.title),
       h('span', { class: 'hm-num' }, cash(costOf(d.last))), h('span', { class: 'hm-dim' }, relAge((d.last.last || d.last.date || '').replace(' ', 'T')))));
   }
-  const frac = d.usualDay ? d.today / d.usualDay : 0;
-  nowRows.push(cell(1, 'day', d.today_, 'Enter opens today in the explorer',
-    h('span', null, 'today'), h('span', { class: 'hm-num' }, cash(d.today)), homeMeter(Math.min(frac, 1), frac > 1.5 ? 'hot' : ''),
-    h('span', { class: 'hm-dim' }, d.usualDay ? Math.round(frac * 100) + '% of a usual day' : 'building your baseline…'),
-    h('span', { class: 'hm-dim' }, d.burn != null ? 'burn ' + cash(d.burn) + '/worked h' : 'burn —'),
-    h('span', { class: 'hm-dim' }, d.cacheHit != null ? 'cache hit ' + Math.round(d.cacheHit * 100) + '%' : 'cache hit —')));
   // [2] LAST 30 DAYS
   const peak = Math.max(0, ...d.spark);
   HOME.day = Math.max(0, Math.min(29, HOME.day));

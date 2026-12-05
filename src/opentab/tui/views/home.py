@@ -138,7 +138,7 @@ class HomeItem:
     line: int
     column: int
     length: int
-    kind: str  # "session", "day", "chartday", "trends", "model", "project", "note"
+    kind: str  # "explorer", "session", "day", "chartday", "trends", "model", "project", "note"
     key: str
     panel: int = 0
     hint: str = ""
@@ -828,6 +828,37 @@ def _layout(
     plans_w = PLANS_WIDTH if (c.plans or c.plan_notes) and width >= TWO_COLUMNS_MIN else 0
     now_title = "NOW · ~ API-equivalent estimates" if c.estimated else None
     now = _Tile(1, width - plans_w if plans_w else width, now_title)
+    # Today leads NOW and is the cell Home opens on: Enter goes straight to the explorer.
+    gauge_w = max(8, min(24, now.inner // 5))
+    frac = (c.today / c.usual_day) if c.usual_day else 0.0
+    head = f"today {cash(c.today):>10}  "
+    gauge = meter(min(frac, 1.0), gauge_w)
+    # Longest wording that fits the tile: a narrow NOW (beside PLANS) drops words first.
+    burn_v = cash(c.burn) if c.burn is not None else "—"
+    cache_v = f"{c.cache_hit:.0%}" if c.cache_hit is not None else "—"
+    pct = f"{frac:.0%}" if c.usual_day else ""
+    variants = (
+        f"{pct} of a usual day   burn {burn_v}/worked h   cache hit {cache_v}",
+        f"{pct} of usual · burn {burn_v}/h · cache {cache_v}",
+        f"{pct} of usual · {burn_v}/h",
+        f"{pct} of usual",
+    )
+    if not c.usual_day:
+        variants = tuple(
+            v.replace(" of a usual day", "building your baseline…").replace(
+                " of usual", "baseline…"
+            )
+            for v in variants
+        )
+    room = now.inner - display_width(head) - gauge_w - 1
+    tail = next((v for v in variants if display_width(v) <= room), variants[-1])
+    today_line = f"{head}{gauge} {tail}"
+    today_role = "alert" if frac > 1.5 else "bar"
+    now.add(
+        today_line,
+        ("explorer", c.now.date().isoformat(), f"{open_key} opens the full explorer on today"),
+        spans=[(display_width(head), gauge_w, today_role)],
+    )
     launch = keys.get("launch", "")
     if c.live:
         cells = max(6, min(14, now.inner // 8))
@@ -877,36 +908,6 @@ def _layout(
         now.add(text, ("session", c.last.id, hint), spans=[(0, 15, "dim")])
     else:
         now.add("No sessions recorded yet.", spans=[(0, 25, "dim")])
-    gauge_w = max(8, min(24, now.inner // 5))
-    frac = (c.today / c.usual_day) if c.usual_day else 0.0
-    head = f"today {cash(c.today):>10}  "
-    gauge = meter(min(frac, 1.0), gauge_w)
-    # Longest wording that fits the tile: a narrow NOW (beside PLANS) drops words first.
-    burn_v = cash(c.burn) if c.burn is not None else "—"
-    cache_v = f"{c.cache_hit:.0%}" if c.cache_hit is not None else "—"
-    pct = f"{frac:.0%}" if c.usual_day else ""
-    variants = (
-        f"{pct} of a usual day   burn {burn_v}/worked h   cache hit {cache_v}",
-        f"{pct} of usual · burn {burn_v}/h · cache {cache_v}",
-        f"{pct} of usual · {burn_v}/h",
-        f"{pct} of usual",
-    )
-    if not c.usual_day:
-        variants = tuple(
-            v.replace(" of a usual day", "building your baseline…").replace(
-                " of usual", "baseline…"
-            )
-            for v in variants
-        )
-    room = now.inner - display_width(head) - gauge_w - 1
-    tail = next((v for v in variants if display_width(v) <= room), variants[-1])
-    today_line = f"{head}{gauge} {tail}"
-    today_role = "alert" if frac > 1.5 else "bar"
-    now.add(
-        today_line,
-        ("day", c.now.date().isoformat(), f"{open_key} opens today in the explorer"),
-        spans=[(display_width(head), gauge_w, today_role)],
-    )
     plans = (
         _plans_tile(c.plans, plans_w or width, open_key, c.plan_notes)
         if c.plans or c.plan_notes

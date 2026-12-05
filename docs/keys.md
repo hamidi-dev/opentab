@@ -11,10 +11,11 @@ Every key below can be remapped; see [Remap any key](configuration.md#remap-any-
 
 OpenTab opens on **Home**, a cockpit over a dashboard, in six numbered panels:
 
-- **[1] Now**: sessions active in the last 20 minutes with project, model, turns,
-  cost, context fill, roughly how many turns until the window is full, and whether
-  the agent is still working or idle; then today's
-  spend against a usual day, the burn per worked hour and today's cache hit rate.
+- **[1] Now**: today's spend against a usual day, the burn per worked hour and
+  today's cache hit rate. Home opens on this line, and `Enter` on it goes to the full
+  explorer. Below it, sessions active in the last 20 minutes with project, model,
+  turns, cost, context fill, roughly how many turns until the window is full, and
+  whether the agent is still working or idle.
 - **[2] Plans**: subscription meters, shown only when there is plan data. ChatGPT's
   5-hour and weekly percent come from the latest Codex session. Claude Code records
   none itself, so a Claude meter appears only when OpenTab already stored a Claude
