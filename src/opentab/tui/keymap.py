@@ -31,6 +31,12 @@ ORG_ACTIONS = WORK_ACTIONS | frozenset(
 )
 
 
+def _clause(app: App, template: str, *actions: str, ctx: str = "home") -> str:
+    """A help clause naming the keys bound to these actions; empty when none is."""
+    keys = " / ".join(filter(None, (app.keymap.label(ctx, a) for a in actions)))
+    return template.format(keys) if keys else ""
+
+
 def org_browsing(app: App) -> bool:
     return not in_conversation_search(app) and not _on_trace(app)
 
@@ -1157,7 +1163,8 @@ KEYS: tuple[Key, ...] = (
         id="home-enter",
         ctx="home",
         actions=("select",),
-        summary="open the view behind this cell — Esc comes back here",
+        summary=lambda app: "open the view behind this cell"
+        + _clause(app, " — {} comes back here", "back", ctx="main"),
         section="here",
         when=in_home,
         chip="open",
@@ -1166,7 +1173,8 @@ KEYS: tuple[Key, ...] = (
         id="home-move",
         ctx="home",
         actions=("down", "up", "left", "right"),
-        summary="move between cells; h/l cross tile columns",
+        summary=lambda app: "move between cells"
+        + _clause(app, "; {} cross tile columns", "left", "right"),
         section="here",
         when=in_home,
         chip="move",
@@ -1187,7 +1195,8 @@ KEYS: tuple[Key, ...] = (
             "next_panel",
             "prev_panel",
         ),
-        summary="jump to a panel by its number; Tab / Shift-Tab step through them",
+        summary=lambda app: "jump to a panel by its number"
+        + _clause(app, "; {} step through them", "next_panel", "prev_panel"),
         section="here",
         when=in_home,
         segments=lambda app: [(f"{_home_panel_keys(app)} panels", False)]
@@ -1207,7 +1216,7 @@ KEYS: tuple[Key, ...] = (
         id="home-max",
         ctx="home",
         actions=("maximize", "restore"),
-        summary=lambda app: "back to every panel (Esc too)"
+        summary=lambda app: "back to every panel" + _clause(app, " ({} too)", "restore")
         if app.home_zoom is not None
         else "maximise the selected panel: every row, the whole screen",
         section="here",
@@ -1238,7 +1247,7 @@ KEYS: tuple[Key, ...] = (
         ctx="home",
         actions=("plan_limits",),
         summary=lambda app: "stop reading live plan limits"
-        if app.usage_logins() and all(app.usage_on(p) for p in app.usage_logins())
+        if app.usage_any_on()  # the key's own test: any on turns all off
         else "show live plan limits (asks first)",
         section="here",
         when=in_home,
@@ -1267,7 +1276,8 @@ KEYS: tuple[Key, ...] = (
         id="home-close",
         ctx="home",
         actions=("close*",),
-        summary="the full explorer (Enter on today goes there too)",
+        summary=lambda app: "the full explorer"
+        + _clause(app, " ({} on today goes there too)", "select"),
         section="here",
         when=in_home,
         chip="explorer",

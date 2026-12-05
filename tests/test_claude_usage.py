@@ -115,3 +115,74 @@ def test_choices_are_per_provider_and_later_snoozes_a_week():
         assert state.read_usage_choices(path)["codex"] is False
         assert state.update_usage("maybe", ("claude",), path) == "invalid operation"
         assert state.update_usage("on", ("gemini",), path) == "invalid operation"
+
+
+def test_a_redirect_is_an_error_and_never_carries_the_token_on():
+    import http.server
+    import threading
+
+    seen = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            seen.append((self.path, self.headers.get("Authorization")))
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/capture")
+            self.end_headers()
+
+        def log_message(self, *_a):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.handle_request, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/usage"
+    try:
+        with patch_url(url):
+            claude_usage.fetch("sk-secret")
+        raise AssertionError("a redirect must not be followed")
+    except claude_usage.UsageError as exc:
+        assert "302" in str(exc)
+    finally:
+        server.server_close()
+    assert seen == [("/usage", "Bearer sk-secret")]  # one request; /capture never asked
+
+
+def patch_url(url):
+    from unittest.mock import patch
+
+    return patch.object(claude_usage, "USAGE_URL", url)
+
+
+def test_revoking_mid_read_sends_nothing_and_keeps_nothing():
+    # Each window where consent can drop: during the login read, as that read fails,
+    # and while the request is out. None may send or leave a file behind.
+    for flip_at in ("login", "login-error", "login-crash", "fetch"):
+        state = {"on": True}
+        sent = []
+
+        def login(flip_at=flip_at, state=state):
+            if flip_at.startswith("login"):
+                state["on"] = False
+            if flip_at == "login-crash":
+                raise KeyError("the login file changed shape")
+            if flip_at == "login-error":
+                raise claude_usage.UsageError("login unreadable")
+            return "sk-test"
+
+        def fetcher(arg, flip_at=flip_at, state=state, sent=sent):
+            sent.append(arg)
+            if flip_at == "fetch":
+                state["on"] = False
+            return PAYLOAD
+
+        with tempfile.TemporaryDirectory() as root:
+            error = claude_usage.refresh(
+                1000.0,
+                token_reader=login,
+                fetcher=fetcher,
+                root=root,
+                allowed=lambda state=state: state["on"],
+            )
+            assert error is None, (flip_at, error)
+            assert os.listdir(root) == [], (flip_at, os.listdir(root))
+        assert sent == ([] if flip_at.startswith("login") else ["sk-test"]), flip_at

@@ -158,3 +158,38 @@ def test_plans_draw_a_monthly_meter_and_warn_near_the_cap():
     assert "5h" not in text.split("Copilot Individual")[1].split("┗")[0]  # no empty windows
     alerts = home_views.cockpit_alerts((), gauges, today=datetime.now().date())
     assert any("Copilot Individual month at 86%" in a.text for a in alerts)
+
+
+def test_revoking_mid_read_sends_nothing_and_keeps_nothing():
+    # Each window where consent can drop: during the login read, as that read fails,
+    # and while the request is out. None may send or leave a file behind.
+    for flip_at in ("login", "login-error", "login-crash", "fetch"):
+        state = {"on": True}
+        sent = []
+
+        def login(flip_at=flip_at, state=state):
+            if flip_at.startswith("login"):
+                state["on"] = False
+            if flip_at == "login-crash":
+                raise KeyError("the login file changed shape")
+            if flip_at == "login-error":
+                raise copilot_usage.UsageError("login unreadable")
+            return ("github.com", "tok")
+
+        def fetcher(arg, flip_at=flip_at, state=state, sent=sent):
+            sent.append(arg)
+            if flip_at == "fetch":
+                state["on"] = False
+            return PAYLOAD
+
+        with tempfile.TemporaryDirectory() as root:
+            error = copilot_usage.refresh(
+                1000.0,
+                login_reader=login,
+                fetcher=fetcher,
+                root=root,
+                allowed=lambda state=state: state["on"],
+            )
+            assert error is None, (flip_at, error)
+            assert os.listdir(root) == [], (flip_at, os.listdir(root))
+        assert sent == ([] if flip_at.startswith("login") else [("github.com", "tok")]), flip_at

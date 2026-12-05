@@ -23,6 +23,7 @@ import urllib.error
 import urllib.request
 from typing import Callable
 
+from opentab.api import _http
 from opentab.persistence import plan_readings
 
 USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
@@ -122,7 +123,7 @@ def read_token(now: float | None = None) -> str:
     return token
 
 
-def fetch(token: str, opener: Callable = urllib.request.urlopen) -> dict:
+def fetch(token: str, opener: Callable = _http.urlopen) -> dict:
     request = urllib.request.Request(
         USAGE_URL,
         headers={
@@ -189,6 +190,7 @@ def refresh(
     token_reader: Callable[[], str] = read_token,
     fetcher: Callable[[str], dict] = fetch,
     root: str | None = None,
+    allowed: Callable[[], bool] = lambda: True,
 ) -> str | None:
     """Fetch and keep one reading; returns an error message, or None.
 
@@ -197,16 +199,29 @@ def refresh(
     """
     now = time.time() if now is None else now
     try:
-        values = readings(fetcher(token_reader()))
+        token = token_reader()
+        if not allowed():
+            # A Keychain or CLI read can block; demo or "off" meanwhile stops the call.
+            return None
+        values = readings(fetcher(token))
         if not values:
             raise UsageError("usage endpoint returned no 5-hour or weekly window")
     except UsageError as exc:
+        if not allowed():  # demo or off since: an error is not ours to keep either
+            return None
         plan_readings.mark_attempt(now, str(exc), root, PROVIDER)
         return str(exc)
     except Exception as exc:  # a thread must not die silently with the reason
+        if not allowed():
+            return None
         message = f"usage read failed: {type(exc).__name__}"
         plan_readings.mark_attempt(now, message, root, PROVIDER)
         return message
+    if not allowed():  # turned off while the request was out: keep nothing
+        return None
+    tier = claude_tier()  # reads Claude Code's login too, so only after the check
+    if not allowed():
+        return None
     plan_readings.mark_attempt(now, None, root, PROVIDER)
-    plan_readings.append_reading(values, claude_tier(), now, root, PROVIDER)
+    plan_readings.append_reading(values, tier, now, root, PROVIDER)
     return None

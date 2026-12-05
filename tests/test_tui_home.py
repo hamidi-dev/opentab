@@ -1,3 +1,4 @@
+import functools
 import json
 import os
 import tempfile
@@ -1088,8 +1089,8 @@ def test_turning_limits_on_reads_in_the_background_and_a_turns_them_off():
     app.handle_key(None, ord("a"))
     assert app.usage_prompt == ("claude", "codex")
     calls = []
-    with patch("opentab.api.claude_usage.refresh", lambda: calls.append("claude")), patch(
-        "opentab.api.codex_usage.refresh", lambda: calls.append("codex")
+    with patch("opentab.api.claude_usage.refresh", lambda **_k: calls.append("claude")), patch(
+        "opentab.api.codex_usage.refresh", lambda **_k: calls.append("codex")
     ), patch("opentab.api.claude_usage.due", lambda **_k: True), patch(
         "opentab.api.codex_usage.due", lambda **_k: True
     ):
@@ -1110,7 +1111,7 @@ def test_a_queued_read_stops_once_demo_or_off_lands_mid_job():
         app = _limits_app({"claude": "claude_pro", "codex": "plus"}, claude="on", codex="on")
         calls = []
 
-        def claude(app=app, flip=flip, calls=calls):
+        def claude(app=app, flip=flip, calls=calls, **_k):
             calls.append("claude")
             if flip == "off":
                 state.update_usage("off", ("codex",))  # say, from another OpenTab
@@ -1118,7 +1119,7 @@ def test_a_queued_read_stops_once_demo_or_off_lands_mid_job():
                 app.store.demo = True
 
         with patch("opentab.api.claude_usage.refresh", claude), patch(
-            "opentab.api.codex_usage.refresh", lambda calls=calls: calls.append("codex")
+            "opentab.api.codex_usage.refresh", lambda calls=calls, **_k: calls.append("codex")
         ), patch("opentab.api.claude_usage.due", lambda **_k: True), patch(
             "opentab.api.codex_usage.due", lambda **_k: True
         ):
@@ -1167,16 +1168,12 @@ def test_home_hides_copilot_without_a_meter_before_and_after_background_refresh(
 
     app = _limits_app({"copilot": "copilot"}, copilot="on")
     refresh = copilot_usage.refresh
-    with (
-        patch.object(plan_readings, "latest_copilot_reading", return_value=None),
-        patch.object(copilot_usage, "due", return_value=True),
-        patch.object(
-            copilot_usage,
-            "refresh",
-            lambda: refresh(login_reader=lambda: ("github.com", "t"), fetcher=lambda _l: {}),
-        ),
-        patch.object(app, "notify") as notify,
-    ):
+    fake = functools.partial(
+        refresh, login_reader=lambda: ("github.com", "t"), fetcher=lambda _l: {}
+    )
+    with patch.object(plan_readings, "latest_copilot_reading", return_value=None), patch.object(
+        copilot_usage, "due", return_value=True
+    ), patch.object(copilot_usage, "refresh", fake), patch.object(app, "notify") as notify:
         assert "Copilot" not in _draw(app)
         app.refresh_plan_limits()
         app._usage_job.join(2)
@@ -1368,3 +1365,121 @@ def test_home_is_the_first_tab_of_the_explorers_strip():
     assert " Home   Time  [Projects]" in lines[3]  # Home stays one click away
     app._apply_click(("modetab", 0), False)
     assert app.home
+
+
+def test_a_click_while_the_e_picker_is_open_cancels_it_instead_of_reaching_home():
+    app = _home_app()
+    _draw(app, 30, 130)
+    app.handle_key(None, ord("e"))
+    app.handle_key(None, ord("j"))
+    app.handle_key(None, ord(" "))  # an unsaved toggle in the draft
+    _kind, y, x0, _x1, _index = next(
+        r for r in app.renderer.regions if r[:1] == ("modetab",) and r[4] == 1
+    )
+    click = (0, x0 + app.renderer.ox, y + app.renderer.oy, 0, ot.curses.BUTTON1_CLICKED)
+    with patch.object(ot.curses, "getmouse", return_value=click):
+        assert app.handle_mouse()
+    # The Time tab under the picker was not clicked through; the draft was dropped.
+    assert app.home and not app.home_widget_menu and app.home_widgets == []
+
+
+def test_a_long_range_label_stays_inside_its_panel_header():
+    cockpit = _cockpit(range_label="since 2026-01-01 until 2026-12-03")
+    for width in (80, 120, 140):
+        layout = home_views.home_layout(cockpit, width)
+        assert all(display_width(line) <= width for line in layout.lines), width
+
+
+def test_home_help_names_the_remapped_keys_not_the_defaults():
+    app = _home_app()
+    app.keymap = ot.tui.bindings.Keymap(
+        {
+            ("home", "left"): ["a"],
+            ("home", "right"): ["d"],
+            ("home", "next_panel"): ["n"],
+            ("home", "prev_panel"): [],
+            ("home", "restore"): ["x"],
+        }
+    )
+    app.home_zoom = "now"
+    text = {k.id: k.text(app) for k in ot.tui.keymap.KEYS if k.id.startswith("home-")}
+    assert text["home-move"].endswith("; a / d cross tile columns")
+    assert text["home-panels"].endswith("; n step through them")
+    assert text["home-max"] == "back to every panel (x too)"
+    app.keymap = ot.tui.bindings.Keymap({("home", "restore"): []})
+    home_max = next(k for k in ot.tui.keymap.KEYS if k.id == "home-max")
+    assert home_max.text(app) == "back to every panel"
+
+
+def test_a_turns_every_login_off_when_only_some_are_on():
+    from opentab.persistence import state
+
+    app = _limits_app({"claude": "claude_pro", "codex": "plus"}, claude="on", codex="off")
+    app.handle_key(None, ord("a"))  # Claude is on: the off switch, not a Codex prompt
+    assert not app.usage_prompt
+    assert state.read_usage_choices()["claude"] is False
+    app.handle_key(None, ord("a"))  # all off now: offer both
+    assert app.usage_prompt == ("claude", "codex")
+
+
+def test_off_or_demo_while_the_login_is_read_sends_and_keeps_nothing():
+    from opentab.api import claude_usage
+    from opentab.persistence import plan_readings, state
+
+    for flip in ("off", "demo"):
+        app = _limits_app({"claude": "claude_pro"}, claude="on")
+        sent = []
+
+        def token(app=app, flip=flip):  # the Keychain answers after the user moved on
+            if flip == "off":
+                state.update_usage("off", ("claude",))
+            else:
+                app.store.demo = True
+            return "sk-test"
+
+        before = plan_readings.last_attempt(None, "claude")
+        real = claude_usage.refresh  # its readers are bound defaults: hand ours in
+        fake = functools.partial(
+            real, token_reader=token, fetcher=lambda t, sent=sent: sent.append(t) or {}
+        )
+        with patch.object(claude_usage, "refresh", fake), patch.object(
+            claude_usage, "due", lambda **_k: True
+        ):
+            app.refresh_plan_limits(manual=True)
+            app._usage_job.join(2)
+        assert sent == [], flip
+        assert plan_readings.last_attempt(None, "claude") == before, flip  # nothing kept
+
+
+def test_a_turns_off_a_provider_that_is_on_without_a_detected_login():
+    from opentab.persistence import state
+
+    # Codex was turned on earlier; its login was missing when detection ran.
+    app = _limits_app({"claude": "claude_pro"}, claude="on", codex="on")
+    app.handle_key(None, ord("a"))
+    assert state.read_usage_choices()["codex"] is False and not app.usage_any_on()
+
+
+def test_malformed_saved_panels_are_skipped_not_a_crash():
+    saved = [{"widget": [], "show": True}, {"widget": {"x": 1}, "show": True}, "junk"]
+    order = home_views.widget_order(saved)
+    assert sorted(slot.key for slot in order) == sorted(w.key for w in home_views.WIDGETS)
+    kept = home_views.save_widget_order(order, saved)
+    assert kept[-3:] == saved  # unknown entries survive untouched
+
+
+def test_home_help_for_enter_explorer_and_limits_follows_keys_and_state():
+    app = _limits_app({"claude": "claude_pro", "codex": "plus"}, claude="on", codex="off")
+    app.keymap = ot.tui.bindings.Keymap({("main", "back"): ["z"], ("home", "select"): ["o"]})
+    text = {k.id: k.text(app) for k in ot.tui.keymap.KEYS if k.id.startswith("home-")}
+    assert text["home-enter"].endswith("— z comes back here")
+    assert text["home-close"] == "the full explorer (o on today goes there too)"
+    assert text["home-limits"] == "stop reading live plan limits"  # a turns Claude off
+
+
+def test_a_turns_limits_off_even_when_no_login_was_detected():
+    from opentab.persistence import state
+
+    app = _limits_app({}, claude="on")  # on from before; no login found this start
+    app.handle_key(None, ord("a"))
+    assert state.read_usage_choices()["claude"] is False and not app.usage_prompt

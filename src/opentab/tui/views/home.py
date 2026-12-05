@@ -127,7 +127,13 @@ def widget_order(saved: object) -> tuple[Slot, ...]:
     seen: set[str] = set()
     for entry in saved if isinstance(saved, list) else ():
         key = entry.get("widget") if isinstance(entry, dict) else None
-        if key in WIDGET_BY_KEY and key not in seen and isinstance(entry.get("show"), bool):
+        # A hand-edited list or dict here is unhashable: skip it, never crash Home.
+        if (
+            isinstance(key, str)
+            and key in WIDGET_BY_KEY
+            and key not in seen
+            and isinstance(entry.get("show"), bool)
+        ):
             seen.add(key)
             w = WIDGET_BY_KEY[key]
             size = entry.get("size") if entry.get("size") in w.sizes else w.size
@@ -143,7 +149,11 @@ def save_widget_order(order: Sequence[Slot], saved: object) -> list[dict]:
     keep = [
         e
         for e in (saved if isinstance(saved, list) else ())
-        if not (isinstance(e, dict) and e.get("widget") in WIDGET_BY_KEY)
+        if not (
+            isinstance(e, dict)
+            and isinstance(e.get("widget"), str)
+            and e["widget"] in WIDGET_BY_KEY
+        )
     ]
     return known + keep
 
@@ -927,7 +937,8 @@ class _Tile:
 
     def render(self, height: int, glyphs: Mapping[str, str]) -> list[str]:
         g = glyphs
-        head = f"{g['tl']}{g['h']} {self.title} "
+        # A long range label ("since … until …") must not push the corner past the tile.
+        head = f"{g['tl']}{g['h']} {shorten(self.title, max(1, self.width - 5))} "
         top = head + g["h"] * max(0, self.width - display_width(head) - 1) + g["tr"]
         body = [f"{g['v']} {pad(r, self.inner)} {g['v']}" for r in self.rows]
         body += [f"{g['v']} {' ' * self.inner} {g['v']}"] * max(0, height - 2 - len(body))

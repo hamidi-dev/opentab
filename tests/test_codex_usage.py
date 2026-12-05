@@ -104,3 +104,61 @@ def test_the_request_names_the_account_and_never_echoes_errors():
     except codex_usage.UsageError as exc:
         assert str(exc) == "usage endpoint answered HTTP 401 (sign in to Codex again)"
     assert seen["Chatgpt-account-id"] == "acc" and seen["Authorization"] == "Bearer t"
+
+
+def test_revoking_mid_read_sends_nothing_and_keeps_nothing():
+    # Each window where consent can drop: during the login read, as that read fails,
+    # and while the request is out. None may send or leave a file behind.
+    for flip_at in ("login", "login-error", "login-crash", "fetch"):
+        state = {"on": True}
+        sent = []
+
+        def login(flip_at=flip_at, state=state):
+            if flip_at.startswith("login"):
+                state["on"] = False
+            if flip_at == "login-crash":
+                raise KeyError("the login file changed shape")
+            if flip_at == "login-error":
+                raise codex_usage.UsageError("login unreadable")
+            return ("tok", None)
+
+        def fetcher(arg, flip_at=flip_at, state=state, sent=sent):
+            sent.append(arg)
+            if flip_at == "fetch":
+                state["on"] = False
+            return PAYLOAD
+
+        with tempfile.TemporaryDirectory() as root:
+            error = codex_usage.refresh(
+                1000.0,
+                login_reader=login,
+                fetcher=fetcher,
+                root=root,
+                allowed=lambda state=state: state["on"],
+            )
+            assert error is None, (flip_at, error)
+            assert os.listdir(root) == [], (flip_at, os.listdir(root))
+        assert sent == ([] if flip_at.startswith("login") else [("tok", None)]), flip_at
+
+
+def test_the_auth_file_plan_is_read_only_while_still_allowed():
+    from unittest.mock import patch
+
+    payload = {k: v for k, v in PAYLOAD.items() if k != "plan_type"}  # tier from auth file
+    fetched = []
+
+    def fetcher(_login):
+        fetched.append(True)  # off lands while the request is out
+        return payload
+
+    with tempfile.TemporaryDirectory() as root, patch.object(
+        codex_usage, "chatgpt_plan", side_effect=AssertionError("auth file read after off")
+    ):
+        error = codex_usage.refresh(
+            1000.0,
+            login_reader=lambda: ("tok", None),
+            fetcher=fetcher,
+            root=root,
+            allowed=lambda: not fetched,
+        )
+        assert error is None and os.listdir(root) == []

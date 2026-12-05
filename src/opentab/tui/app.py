@@ -1042,22 +1042,28 @@ class App:
             self.usage_prompt = unanswered
 
     def offer_plan_limits(self) -> None:
-        # `a` on Home: ask for every login that is off; with all on, turn them off.
+        # `a` on Home: with any provider on, turn them all off; else ask every login.
         if self.store.demo:
             self.notify("plan limits are unavailable in demo mode", "error")
             return
         if not self._usage_live():
             self.notify("plan limits need saved state (not --no-state)", "error")
             return
-        logins = self.usage_logins()
-        if not logins:
-            self.notify("no Claude Code, Codex or Copilot subscription login found", "error")
+        # Any provider on: the key turns them all off, so a declined login next to an
+        # accepted one never locks the off switch behind a prompt, and the off switch
+        # works even when no login was detected at startup. A login that has never
+        # been asked is still offered on its own by the startup prompt.
+        if not self.usage_any_on():
+            logins = self.usage_logins()
+            if not logins:
+                self.notify("no Claude Code, Codex or Copilot subscription login found", "error")
+                return
+            self.usage_prompt = tuple(logins)
             return
-        off = tuple(p for p in logins if not self.usage_on(p))
-        if off:
-            self.usage_prompt = off
-            return
-        error = update_usage("off", tuple(logins))
+        # Every provider that is on, not just the logins found at startup: the worker
+        # reads any provider that is on, and a login can appear after detection was
+        # cached. One never asked stays unanswered, so it is still offered later.
+        error = update_usage("off", tuple(p for p in self.USAGE_PROVIDERS if self.usage_on(p)))
         self._usage_choices = None
         if error:
             self.notify(f"could not save: state file is {error}", "error")
@@ -1114,7 +1120,9 @@ class App:
                 if not allowed(provider):
                     continue
                 try:
-                    error = self.USAGE_PROVIDERS[provider][0].refresh()
+                    error = self.USAGE_PROVIDERS[provider][0].refresh(
+                        allowed=lambda p=provider: allowed(p)
+                    )
                 except Exception as exc:  # noqa: BLE001 -- report, never kill the TUI
                     error = f"usage read failed: {type(exc).__name__}"
                 if error:
@@ -11194,6 +11202,15 @@ class App:
                 self.demo_menu_index = (self.demo_menu_index + 1) % n
             elif click or double:
                 self.demo_menu = False  # click cancels, demo state unchanged
+            return True
+        if self.home_widget_menu:
+            n = len(self.home_widget_draft)
+            if up:
+                self.home_widget_menu_index = (self.home_widget_menu_index - 1) % n
+            elif down:
+                self.home_widget_menu_index = (self.home_widget_menu_index + 1) % n
+            elif click or double:
+                self.home_widget_menu = False  # click cancels, the draft is dropped (like Esc)
             return True
         if self.tag_menu:
             entries = self.tag_menu_entries()
