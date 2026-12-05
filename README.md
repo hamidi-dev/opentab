@@ -88,13 +88,15 @@ Python **3.9+** · macOS · Linux · WSL · native Windows.
 The PyPI package is **`opentab-ai`**; the command is **`opentab`**.
 
 ```sh
+uv tool install opentab-ai                  # uv
+uvx --from opentab-ai opentab               # uv, run once without installing
 brew install hamidi-dev/tap/opentab         # Homebrew (macOS / Linux)
 pip install --user opentab-ai               # pip
 curl -fsSL https://opentab.hamidi.dev/install.sh | bash
 ```
 
-Upgrade with `pipx upgrade opentab-ai`, `brew upgrade opentab`, or
-`pip install -U --user opentab-ai`.
+Upgrade with `pipx upgrade opentab-ai`, `uv tool upgrade opentab-ai`,
+`brew upgrade opentab`, or `pip install -U --user opentab-ai`.
 
 The runtime uses Python's standard library, with `windows-curses` added automatically
 on native Windows. [Windows & WSL setup](https://opentab.hamidi.dev/docs/#/windows).
