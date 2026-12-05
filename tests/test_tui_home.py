@@ -466,6 +466,8 @@ def test_home_paints_the_cockpit_with_a_short_footer():
         "home-enter",
         "home-move",
         "home-panels",
+        "home-max",
+        "home-widgets",
         "home-launch",
         "trends",
         "prices",
@@ -1093,3 +1095,54 @@ def test_esc_climbs_from_the_explorer_to_home_and_stops_there():
     app.home_on_start = False  # starting in the explorer makes it the top
     app.handle_key(None, 27)
     assert not app.home and app.view == "browse"
+
+
+def test_a_maximised_panel_fills_home_with_every_row_and_keeps_its_number():
+    projects = tuple((f"/tmp/work/a-long-project-name-{i:02d}", 30.0 - i) for i in range(20))
+    c = _cockpit(projects=projects)
+    keys = {"maximize": "+"}
+    grid = home_views.home_layout(c, 150, keys=keys, height=40)
+    assert sum(it.kind == "project" for it in grid.items) < 20  # the tile caps its list
+    zoomed = home_views.home_layout(c, 150, keys=keys, height=40, zoom="projects")
+    text = "\n".join(zoomed.lines)
+    (box,) = zoomed.boxes
+    assert (box.left, box.right, box.widget) == (0, 149, "projects")
+    number = home_views.shown_widgets(c).index("projects") + 1
+    assert f"[{number}] PROJECTS" in text and "maximised · + restores" in text
+    assert "NOW" not in text and "MODELS" not in text
+    assert sum(it.kind == "project" for it in zoomed.items) == 20  # uncapped
+    assert "a-long-project-name-19" in text  # names get the full width's room
+    chart = home_views.home_layout(c, 150, keys=keys, height=40, zoom="days")
+    assert len(chart.lines) == 40  # the chart grows to the screen's height
+    assert home_views.home_layout(c, 150, height=40, zoom="plans").lines == (
+        home_views.home_layout(c, 150, height=40).lines
+    )  # a widget that isn't showing leaves the grid
+
+
+def test_plus_maximises_the_selected_panel_and_esc_or_plus_restores_it():
+    app = _home_app()
+    _draw(app)
+    shown = app.home_shown_widgets()
+    models = shown.index("models") + 1
+    app.handle_key(None, ord(str(models)))
+    selected = app.home_selected()
+    app.handle_key(None, ord("+"))
+    assert app.home_zoom == "models"
+    text = _draw(app)
+    assert f"[{models}] MODELS · " in text and "maximised" in text and "[1] NOW" not in text
+    assert app.home_selected().key == selected.key  # the same cell stays selected
+    app.handle_key(None, ord("1"))  # a panel key swaps which panel is maximised
+    assert app.home_zoom == "now"
+    app.handle_key(None, 9)  # Tab steps on to the next panel, still maximised
+    assert app.home_zoom == shown[1]
+    app.handle_key(None, ord(str(models)))
+    app.handle_key(None, 27)  # Esc
+    assert app.home_zoom is None and app.home
+    assert "[1] NOW" in _draw(app)
+    assert app.home_selected().panel == models  # back on the panel that was maximised
+    app.handle_key(None, ord("+"))
+    app.handle_key(None, ord("+"))
+    assert app.home_zoom is None
+    app.handle_key(None, ord("+"))
+    app.handle_key(None, ord("e"))  # the picker edits, and previews, the grid
+    assert app.home_zoom is None and app.home_widget_menu

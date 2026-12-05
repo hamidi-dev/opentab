@@ -16,6 +16,10 @@ move it, `<`/`>` make it narrower or wider where it allows: a third, half, two t
 the full row; `d` restores the defaults, `Enter` keeps it). Panels fill each row in
 order; one too narrow for its share at your terminal width takes a row of its own. Now
 always shows first. Panels are numbered as they appear, and `1`–`7` jump to them.
+A panel shows only as many rows as its tile holds: `+` maximises the selected panel
+so it alone fills Home, its chart as tall as the screen and its lists complete
+(`j`/`k` scroll past the bottom). While maximised, `1`–`7` and `Tab` switch which
+panel fills the screen, and `+` or `Esc` goes back to the grid on the same cell.
 
 - **Now**: today's spend against a usual day, the burn per worked hour and
   today's cache hit rate. Home opens on this line, and `Enter` on it goes to the full
