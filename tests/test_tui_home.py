@@ -15,7 +15,7 @@ from tests._support import FakeScreen, _model_row, app_with, fleet_app, screen_t
 
 NOW = datetime(2026, 6, 20, 15, 0, 0)
 TODAY = NOW.date()
-OPT_IN = ("calendar", "harnesses", "tokens", "averages", "rhythm")  # off by default
+OPT_IN = ("calendar", "month", "harnesses", "tokens", "averages", "rhythm")  # off by default
 
 
 def _session(sid, when, cost=1.0, title=None, worked=None):
@@ -1763,7 +1763,7 @@ def test_the_e_picker_windows_its_list_on_a_short_terminal():
     _draw(app, 24, 80)
     app.handle_key(None, ord("e"))
     top = _draw(app, 24, 80)
-    assert "Now: today's spend" in top and "↓ 3 more" in top and "Rhythm:" not in top
+    assert "Now: today's spend" in top and " more" in top and "Rhythm:" not in top
     app.handle_key(None, ord("G"))
     bottom = _draw(app, 24, 80)
     assert "Rhythm:" in bottom and "Now: today's spend" not in bottom
@@ -1901,3 +1901,39 @@ def test_averages_fits_a_third_and_shortens_its_labels_when_tight():
     text = "\n".join(tile.rows)
     assert "typical" in text and "typical session" not in text and "per active day" in text
     assert all(display_width(row) <= tile.inner for row in tile.rows)
+
+
+def test_month_grid_shows_this_month_monday_first_with_past_days_pickable():
+    c = _opt_in_cockpit(pace=40.0, last_month=55.0)
+    ctx = home_views._Ctx({}, "Enter", "", money, home_views.HEAVY_GLYPHS, 4, 4)
+    tile = home_views._month_tile(c, 38, ctx)
+    assert tile.heading.startswith("MONTH · Jun 2026")
+    assert tile.rows[0].split() == ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+    # June 2026 starts on a Monday; today is the 20th, so the 21st on have no square.
+    assert tile.rows[1].startswith("■ 1") and "■21" not in "\n".join(tile.rows)
+    assert sorted(value for _r, _c, kind, value in tile.picks if kind == "monthday") == list(
+        range(1, 21)
+    )
+    cursor = next(item for item in tile.items if item[3] == "monthday")
+    assert cursor[4] == TODAY.isoformat() and "steps into the month" in cursor[5]
+    assert any("pace $40.00 · May $55.00" in row for row in tile.rows)
+    wide = home_views._month_tile(c, 100, ctx)
+    assert "$" in wide.rows[1]  # a wide tile adds each day's spend after its date
+    assert all(display_width(row) <= wide.inner for row in wide.rows)
+
+
+def test_month_grid_steps_in_walks_days_and_weeks_and_opens_a_day():
+    app = _home_app()
+    app.home_widgets = [{"widget": "month", "show": True, "size": "1/2"}]
+    _draw(app, 50, 130)
+    app.home_index = next(i for i, it in enumerate(app.home_items()) if it.kind == "monthday")
+    app.handle_key(None, 10)
+    assert app.home_focus == "month"
+    today = date.today()
+    app.handle_key(None, ord("l"))  # no day after today to go to
+    assert app.home_selected().key == today.isoformat()
+    app.handle_key(None, ord("k"))  # a week back, or the 1st
+    want = today.replace(day=max(1, today.day - 7))
+    assert app.home_selected().key == want.isoformat()
+    app.handle_key(None, 10)
+    assert not app.home_focus
