@@ -308,9 +308,10 @@ def _ranked_trend(app: App) -> bool:
 
 
 def _home_panel_keys(app: App) -> str:
-    labels = [app.keymap.label("home", f"panel_{i}") for i in range(1, 8)]
-    if all(labels) and labels == [str(i) for i in range(1, 8)]:
-        return "1-7"
+    last = max(7, len(app.home_shown_widgets()))
+    labels = [app.keymap.label("home", f"panel_{i}") for i in range(1, last + 1)]
+    if labels == [str(i) for i in range(1, last + 1)]:
+        return f"1-{last}"
     return "/".join(label for label in labels if label)
 
 
@@ -1182,6 +1183,7 @@ KEYS: tuple[Key, ...] = (
             "panel_5",
             "panel_6",
             "panel_7",
+            "panel_8",
             "next_panel",
             "prev_panel",
         ),

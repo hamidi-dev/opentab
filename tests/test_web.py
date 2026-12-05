@@ -4,6 +4,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+from pathlib import Path
+from unittest.mock import patch
 
 import opentab as ot
 from opentab.cli import main as cli
@@ -5373,3 +5375,136 @@ assert.equal(HOME.open, true);
         text=True,
         check=True,
     )
+
+
+def test_web_home_machines_payload_only_reads_extra_roster_when_enabled_and_live():
+    app = fleet_app(
+        {"local": [workflow("l", "2026-06-01")], "remote": [workflow("r", "2000-01-01")]}
+    )
+    app.store.machine_meta["remote"].update(key="remote", pulled_at=1_500_000_000)
+    with tempfile.TemporaryDirectory() as tmp, patch(
+        "opentab.tui.app.paths.config_dir", return_value=tmp
+    ), patch("opentab.sources.default_remotes_dir", return_value=str(Path(tmp) / "cache")), patch(
+        "opentab.tui.app.util.local_machine_name", return_value="local"
+    ):
+        (Path(tmp) / "remotes.json").write_text(
+            json.dumps({"machines": {"not-in-report": {"url": "https://private-target.example"}}}),
+            encoding="utf-8",
+        )
+        with patch.object(app, "_home_machine_inventory", side_effect=AssertionError):
+            assert "machines" not in report.build_payload(app, live_tags=True)["home"]
+        app.home_widgets = [{"widget": "machines", "show": True}]
+        live = report.build_payload(app, live_tags=True)["home"]
+        assert ["machines", "1/3"] in live["widgets"]
+        assert {row["name"] for row in live["machines"]} == {"local", "remote", "not-in-report"}
+        assert "private-target.example" not in json.dumps(live)
+        with patch.object(app, "_home_machine_inventory", side_effect=AssertionError):
+            saved = report.build_payload(app)["home"]
+            assert {row["name"] for row in saved["machines"]} == {"local", "remote"}
+            assert all(row["pulled_at"] is None for row in saved["machines"])
+            assert next(r for r in saved["machines"] if r["name"] == "remote")["status"].startswith(
+                "pulled "
+            )
+            assert [
+                row["name"] for row in report._home_payload(app, [{"machine": "local"}])["machines"]
+            ] == ["local"]
+            app.store.demo = True  # existing demo-transformed dataset at the projection boundary
+            demo = report.build_payload(app, live_tags=True)["home"]
+            assert {row["name"] for row in demo["machines"]} == {"local", "remote"}
+            assert all(row["pulled_at"] is None for row in demo["machines"])
+            assert next(r for r in demo["machines"] if r["name"] == "remote")["status"] == "cached"
+
+
+def test_web_home_machines_render_zoom_and_open_machine_scope():
+    node = shutil.which("node")
+    if node is None:
+        print("SKIP JavaScript Home machines: Node.js is not installed (required in CI)")
+        return
+    js = _js_source()
+    home = js[
+        js.index("function homeMeter(") : js.index(
+            "\nfunction ", js.index("  return true;\n}", js.index("function homeKey("))
+        )
+    ]
+    routing = js[js.index("function go(") : js.index("function nowDate(")]
+    scope = re.search(r"^function scopeWorkflows\(sc\) \{.*?^\}", js, re.M | re.S)[0]
+    result = subprocess.run(
+        [
+            node,
+            "-e",
+            """
+const assert = require('node:assert/strict');
+const Node = {DOCUMENT_POSITION_FOLLOWING: 4};
+const classList = {toggle() {}, add() {}};
+let order = 0;
+function h(tag, props, ...children) {
+  return {props, children, classList, style: {}, addEventListener() {}, scrollIntoView() {}, closest() {},
+    set textContent(value) { this.children = [value]; },
+    get textContent() { return this.children.flat(Infinity).map(c => typeof c === 'object' && c ? c.textContent : c ?? '').join(''); },
+    appendChild(c) { this.children.push(c); },
+    get isConnected() { return this.order != null; },
+    compareDocumentPosition(other) { return this.order < other.order ? 4 : 0; }
+  };
+}
+const host = h('div'), hint = h('div');
+host.appendChild = function append(child) {
+  this.children.push(child);
+  const connect = n => { if (typeof n === 'object' && n && n.children) { n.order = order++; n.children.flat(Infinity).forEach(connect); } };
+  connect(child);
+};
+const document = {body: {classList}, getElementById: id => id === 'home' ? host : hint, querySelectorAll: () => []};
+const name = 'remote / a% <b>', now = new Date('2026-06-10T12:00:00Z');
+const HOME_DATA = {widgets: [['now', 'full'], ['machines', '1/3']], live: {}, lanes: [], plans: [], machines: [
+  {name: 'local', loaded: true, status: 'local'}, {name, loaded: true, pulled_at: now.getTime() / 1000 - 481},
+  ...Array.from({length: 4}, (_, i) => ({name: 'saved-' + i, status: 'never pulled'})),
+]};
+const HOME = {open: false, zoom: null, index: 0, day: 29};
+const H_DEFAULT = [['now', 'full']], H_SIZES = {full: 6, '1/3': 2}, H_LIMITS = {laneLimit: 6};
+const W = [{id: 'l', machine: 'local'}, {id: 'r', machine: name}], BROWSE_TABS = [];
+const location = {hash: '#/work'};
+let BROWSE = 'work', FOCUS = 'work', resets = 0;
+function resetScopeState() { resets++; }
+function render() {}
+function homeNow() { return now; }
+function cost() { return 0; }
+function homeDigest() { return {today_: '2026-06-10', live: [], spark: [], outliers: [], cash: String}; }
+function addDays(s) { return s; }
+function homeWeekday() { return 'Wed'; }
+function homeVersus() { return ''; }
+function rangeLabel() { return 'all time'; }
+"""
+            + routing
+            + scope
+            + re.search(r"^function relAge\(.*?^\}", js, re.M | re.S)[0]
+            + home
+            + """
+openHome();
+assert.deepEqual(HOME.shown, ['now', 'machines']);
+assert.equal(HOME.cells.filter(c => c.panel === 2).length, 4);
+assert.match(host.textContent, /pulled 8m ago/);
+assert.match(host.textContent, /never pulled/);
+homeKey({key: '2'});
+homeKey({key: '+'});
+assert.equal(HOME.zoom, 'machines');
+assert.equal(HOME.cells.length, 6);
+const saved = HOME.cells.find(c => c.key === 'saved-3');
+saved.el.props.onclick({stopPropagation() {}});
+assert.equal(HOME.open, true);
+assert.equal(location.hash, '#/work');
+HOME.index = HOME.cells.findIndex(c => c.key === name);
+homeKey({key: 'Enter'});
+assert.equal(HOME.open, false);
+assert.equal(location.hash, '#/M/' + encodeURIComponent(name));
+assert.equal(HOME.retHash, location.hash);
+assert.equal(BROWSE, 'machines');
+assert.deepEqual(scopeWorkflows(curScope()).map(w => w.id), ['r']);
+openHome();
+assert.equal(HOME.cells[HOME.index].key, name);
+homeKey({key: 'Enter'});
+assert.equal(resets, 1);  // even when opening the same scope again
+""",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr

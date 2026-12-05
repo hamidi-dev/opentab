@@ -29,7 +29,7 @@ from opentab.accounting.pricing import (
 )
 from opentab.demo import DEMO_CATEGORIES, demo_config, demo_machine
 from opentab.persistence import config as config_store
-from opentab.persistence import paths
+from opentab.persistence import paths, remotes
 from opentab.persistence.state import apply_state, load_state, save_state
 from opentab.presentation import themes
 from opentab.presentation.cli_help import HelpParser, RootHelpFormatter, arrange_help
@@ -1733,17 +1733,7 @@ def remotes_config_path() -> str:
 
 
 def _read_remotes_document() -> tuple[dict, bool]:
-    try:
-        with open(remotes_config_path(), encoding="utf-8") as fh:
-            data = json.load(fh)
-    except FileNotFoundError:
-        return {}, True
-    except (OSError, ValueError):
-        return {}, False
-    machines = data.get("machines") if isinstance(data, dict) else None
-    if not isinstance(machines, dict):
-        return {}, False
-    return data, True
+    return remotes.read_document(remotes_config_path())
 
 
 def _load_remotes(*, for_update: bool = False) -> dict:

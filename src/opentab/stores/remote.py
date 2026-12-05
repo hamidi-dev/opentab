@@ -346,6 +346,8 @@ class RemoteStore:
         self.demo, self.demo_scale, self.demo_cats = demo_config(args)
         self._exclude_ids = set(exclude_ids or ())
         self._paths = self._resolve_paths(source)
+        directory = source[0] if isinstance(source, (list, tuple)) and len(source) == 1 else source
+        self._cache_directory = isinstance(directory, str) and os.path.isdir(directory)
         # Only opening the managed directory opts into saved connections. An
         # explicit file/list (even inside that directory) is an offline import.
         managed = os.path.join(paths.cache_dir(), "remotes")
@@ -433,6 +435,7 @@ class RemoteStore:
             try:
                 with open(path, encoding="utf-8") as fh:
                     data = json.load(fh)
+                    pulled_at = os.fstat(fh.fileno()).st_mtime if self._cache_directory else None
             except (OSError, ValueError):
                 unreadable.append(path)
                 continue  # a broken file is skipped, never fatal (like notes.json)
@@ -458,6 +461,7 @@ class RemoteStore:
                 "exported_at": str(data.get("exported_at") or ""),
                 "opentab_version": str(data.get("opentab_version") or ""),
                 "key": unquote(stem),
+                "pulled_at": pulled_at,
             }
             records.append(bool(data.get("records_cost", True)))
             kept: set[str] = set()  # ids kept from THIS file (to filter its model rows)

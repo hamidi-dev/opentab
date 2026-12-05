@@ -509,7 +509,7 @@ def build_payload(app: App, *, live_tags: bool = False, include_annotations: boo
         "whatif": _whatif_payload(app),
         "whatsNew": public_payload(__version__),
         "machineMeta": _machine_meta_payload(app),
-        "home": _home_payload(app),
+        "home": _home_payload(app, workflows, live=live_tags),
     }
     if tags is not None:
         out["tags"] = tags
@@ -520,7 +520,7 @@ def build_payload(app: App, *, live_tags: bool = False, include_annotations: boo
     return out
 
 
-def _home_payload(app: App) -> dict:
+def _home_payload(app: App, workflows: list[dict] = (), *, live: bool = False) -> dict:
     """Home facts that need turn rows or plans; cost-mode figures are computed in JS."""
     from dataclasses import asdict
 
@@ -529,7 +529,7 @@ def _home_payload(app: App) -> dict:
         cockpit = app.home_cockpit()
     except Exception:  # noqa: BLE001 -- Home is a summary; it must never break the report
         return {"live": {}, "plans": [], "retention": [], "lanes": []}
-    live = {
+    sessions = {
         item.session.id: {
             "context": item.context,
             "trend": item.trend,
@@ -567,13 +567,25 @@ def _home_payload(app: App) -> dict:
             cockpit.now,
         )
     ]
-    return {
-        "live": live,
+    widgets = [[slot.key, slot.size] for slot in app.home_widget_order() if slot.show]
+    out = {
+        "live": sessions,
         "plans": [asdict(plan) for plan in cockpit.plans],
         "retention": retention,
         "lanes": lanes,
-        "widgets": [[slot.key, slot.size] for slot in app.home_widget_order() if slot.show],
+        "widgets": widgets,
     }
+    if any(key == "machines" for key, _ in widgets):
+        names = {row["machine"] for row in workflows}
+        machines = []
+        for row in app.home_machines(names, include_inventory=live):
+            data = asdict(row)
+            if not live:
+                # A saved report freezes the age in the exporting machine's timezone.
+                data.update(status=row.freshness(cockpit.now), pulled_at=None)
+            machines.append(data)
+        out["machines"] = machines
+    return out
 
 
 def _machine_meta_payload(app: App) -> dict:

@@ -96,7 +96,7 @@ from opentab.demo import (
     demo_turn_content,
 )
 from opentab.persistence import config as config_store
-from opentab.persistence import plan_readings
+from opentab.persistence import paths, plan_readings, remotes
 from opentab.persistence.notes import notes_path, read_notes, update_note
 from opentab.persistence.session_tags import MAX_BULK_SESSIONS, TagError, label_key, normalize_label
 from opentab.persistence.state import (
@@ -1449,6 +1449,8 @@ class App:
         order = self.home_widget_draft if self.home_widget_menu else self.home_widget_order()
         widgets = [(slot.key, slot.size) for slot in order if slot.show]
         zoom = None if self.home_widget_menu else self.home_zoom
+        if any(k == "machines" for k, _ in widgets) and zoom in (None, "machines"):
+            cockpit = replace(cockpit, machines=self.home_machines())
         return home_views.home_layout(cockpit, width, glyphs, keys, height, widgets, zoom)
 
     def home_shown_widgets(self) -> list[str]:
@@ -1536,9 +1538,11 @@ class App:
                 self._home_return = True
             else:
                 self.notify("session not in the current scope", "error")
-        elif item.kind == "explorer":
-            # The today line: the explorer's top level, time browse on today, whatever
-            # Home was opened over (`.` is the way back to that). Esc climbs back here.
+        elif item.kind == "machine-info":
+            self.notify("No history open for this machine")
+        elif item.kind in ("explorer", "machine"):
+            # Start at the explorer's top level, not in a drill Home was opened over
+            # (`.` is the way back to that). Then put the date or machine in scope.
             self.home = False
             self._home_return = False
             self._trend_return = None
@@ -1549,7 +1553,11 @@ class App:
                 self.drill_out()
             self._home_return = False
             self.home = False
-            self.select_date(item.key)
+            if item.kind == "machine":
+                self.select_machine_filter(item.key)
+                self._home_return = True
+            else:
+                self.select_date(item.key)
         elif item.kind in ("day", "chartday"):
             if self.drill_into_date(item.key):
                 self._home_return = True
@@ -2046,6 +2054,67 @@ class App:
 
     def machine_of(self, workflow: Workflow) -> str:
         return workflow.machine or self.local_machine_name
+
+    def _home_machine_inventory(self) -> dict[str, float | None]:
+        """Connection keys and cache ages only, re-read at most twice a minute."""
+        directory = getattr(self.args, "remotes", None)
+        if isinstance(directory, (list, tuple)) and len(directory) == 1:
+            directory = directory[0]
+        if not isinstance(directory, str) or not os.path.isdir(directory):
+            directory = sources.default_remotes_dir()
+        config = os.path.join(paths.config_dir(), "remotes.json")
+        key = directory, config, int(time.monotonic() // 30)
+        cached = getattr(self, "_home_machine_inventory_cache", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        doc, _ = remotes.read_document(config)
+        inventory = {
+            name: None for name, entry in doc.get("machines", {}).items() if isinstance(entry, dict)
+        }
+        inventory.update(remotes.cached_pulls(directory))
+        self._home_machine_inventory_cache = key, inventory
+        return inventory
+
+    def home_machines(
+        self, names: set[str] | None = None, *, include_inventory: bool = True
+    ) -> tuple[home_views.HomeMachine, ...]:
+        """An unfiltered TUI roster, or only the machine names present in a web report."""
+        local = self.local_machine_name
+        meta = self.machine_meta()
+        demo = self.store.demo
+        if names is None:
+            cached = getattr(self, "_home_machine_names", None)
+            if cached is None or cached[0] is not self.loaded or cached[1] != local:
+                cached = self._home_machine_names = (
+                    self.loaded,
+                    local,
+                    {w.machine or local for w in self.loaded},
+                )
+            names = cached[2]
+            visible = names | meta.keys() | {local}
+        else:
+            visible = names
+        rows = {}
+        loaded_keys = set()
+        for name in visible:
+            info = meta.get(name, {})
+            stamp = info.get("pulled_at")
+            live = info.get("live", name == local)
+            if stamp is not None:
+                loaded_keys.add(info.get("key"))  # a pull key can differ from its export label
+            status = "local" if live else "cached" if stamp is not None else "imported"
+            rows[name] = home_views.HomeMachine(
+                name, status, name in names, stamp if not (demo or live) else None
+            )
+        if include_inventory and not demo:
+            for name, stamp in self._home_machine_inventory().items():
+                if name not in rows and name not in loaded_keys:
+                    rows[name] = home_views.HomeMachine(
+                        name, "never pulled" if stamp is None else "cached", False, stamp
+                    )
+        return tuple(
+            sorted(rows.values(), key=lambda row: (row.status != "local", not row.loaded, row.name))
+        )
 
     @property
     def machines(self) -> list[MachineSummary]:
@@ -10686,7 +10755,9 @@ class App:
             if self.view == "browse":
                 # The explorer's top level: one more step up is Home, the top of the
                 # ladder -- unless the user chose to start in the explorer instead.
-                if self.start_view == "home":
+                if self._home_return:
+                    self._return_home()
+                elif self.start_view == "home":
                     self.open_home()
                 return True
             self.drill_out()  # session -> zoom -> browse

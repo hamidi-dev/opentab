@@ -10,19 +10,19 @@ Every key below can be remapped; see [Remap any key](configuration.md#remap-any-
 ## How the views nest
 
 OpenTab opens on **Home**, a cockpit over a dashboard of numbered panels. By default
-all of these show, in this order; `e` on Home picks which show, their order and their
+all but Machines show, in this order; `e` on Home picks which show, their order and their
 size, previewing each change on Home behind it (`Space` shows or hides one, `K`/`J`
 move it, `<`/`>` make it narrower or wider where it allows: a third, half, two thirds or
 the full row; `d` restores the defaults, `Enter` keeps it). Panels fill each row in
 order; one too narrow for its share at your terminal width takes a row of its own. Now
-always shows first. Panels are numbered as they appear, and `1`–`7` jump to them.
+always shows first. Panels are numbered as they appear, and `1`–`8` jump to them.
 Home is the first tab of the explorer's strip, `Home · Time · Projects · Harnesses ·
 Machines`, under the same header: `t`, `p`, `u` and `m` (or a click) switch to a mode,
 `.` goes to the explorer where you left it and back, and `Esc` at the explorer's top
 level returns to Home.
 A panel shows only as many rows as its tile holds: `+` maximises the selected panel
 so it alone fills Home, its chart as tall as the screen and its lists complete
-(`j`/`k` scroll past the bottom). While maximised, `1`–`7` and `Tab` switch which
+(`j`/`k` scroll past the bottom). While maximised, `1`–`8` and `Tab` switch which
 panel fills the screen, and `+` or `Esc` goes back to the grid on the same cell.
 
 - **Now**: today's spend against a usual day, the burn per worked hour and
@@ -50,6 +50,11 @@ panel fills the screen, and `+` or `Esc` goes back to the grid on the same cell.
 - **Worth a look**: a nearly full context, a plan about to run out, history a
   harness is about to delete, a cache hit drop, a month on pace well above the last,
   an unusually expensive session or day, or a model that took over this week.
+- **Machines** (off by default, ⅓ width): this machine and your saved or cached
+  remotes. Pull age comes from the local cache file, not the remote's export clock.
+  `Enter` on a machine with open history applies the machine filter and opens the
+  explorer; clear it with `M`. The panel never connects. To browse cached history
+  that isn't open yet, start with `opentab machines open`.
 
 When nothing in scope has a recorded cost (subscription usage) and `$` is off, Home
 shows API-equivalent estimates marked `~` instead of a screen of `$0.00`.

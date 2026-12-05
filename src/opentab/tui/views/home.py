@@ -92,6 +92,7 @@ class Widget:
     size: str  # the default
     label: str  # what the picker calls it
     min_width: int = 0  # narrower than this, it takes a wider share or a row of its own
+    default_show: bool = True
 
 
 WIDGETS = (
@@ -102,6 +103,7 @@ WIDGETS = (
     Widget("models", "MODELS", LISTS, "1/3", "Models: spend by model", 38),
     Widget("projects", "PROJECTS", LISTS, "1/3", "Projects: spend by project", 38),
     Widget("look", "WORTH A LOOK", ("full", "2/3", "1/2"), "2/3", "Worth a look", 48),
+    Widget("machines", "MACHINES", LISTS, "1/3", "Machines: local and cached fleet", 30, False),
 )
 WIDGET_BY_KEY = {w.key: w for w in WIDGETS}
 PINNED_WIDGET = "now"  # Home opens on its today line, so it always shows, first
@@ -118,7 +120,7 @@ def widget_order(saved: object) -> tuple[Slot, ...]:
 
     Known entries keep their saved order, visibility and size (a size the widget does
     not allow falls back to its default); widgets the list lacks (new in this version)
-    join at the end, shown. Malformed entries are skipped here, but the caller keeps
+    join at the end with their default visibility. Malformed entries are skipped here, but the caller keeps
     the raw list, so a newer version's widgets survive a downgrade.
     """
     out: list[Slot] = []
@@ -130,7 +132,7 @@ def widget_order(saved: object) -> tuple[Slot, ...]:
             w = WIDGET_BY_KEY[key]
             size = entry.get("size") if entry.get("size") in w.sizes else w.size
             out.append(Slot(key, entry["show"] or key == PINNED_WIDGET, size))
-    out += [Slot(w.key, True, w.size) for w in WIDGETS if w.key not in seen]
+    out += [Slot(w.key, w.default_show, w.size) for w in WIDGETS if w.key not in seen]
     out.sort(key=lambda slot: slot.key != PINNED_WIDGET)  # stable: Now first, rest in order
     return tuple(out)
 
@@ -264,6 +266,25 @@ class Outlier:
 
 
 @dataclass(frozen=True)
+class HomeMachine:
+    name: str
+    status: str
+    loaded: bool
+    pulled_at: float | None = None  # local file mtime as epoch seconds, not exported_at
+
+    def freshness(self, now: datetime) -> str:
+        if self.pulled_at is None:
+            return self.status
+        age = now.timestamp() - self.pulled_at
+        if age < 60:
+            return "pulled just now"
+        for seconds, unit in ((86400, "d"), (3600, "h"), (60, "m")):
+            if age >= seconds:
+                return f"pulled {int(age // seconds)}{unit} ago"
+        return self.status
+
+
+@dataclass(frozen=True)
 class Cockpit:
     now: datetime
     live: tuple[LiveSession, ...]
@@ -290,6 +311,7 @@ class Cockpit:
     plan_notes: tuple[tuple[str, str], ...] = ()
     scope: str = ""  # the one harness Home shows ("Grok Build"), "" when several
     lanes: tuple[Lane, ...] | None = None  # today's sessions; None while they are read
+    machines: tuple[HomeMachine, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -297,7 +319,7 @@ class HomeItem:
     line: int
     column: int
     length: int
-    kind: str  # "explorer", "session", "day", "chartday", "trends", "model", "project", "note"
+    kind: str  # destination, e.g. "explorer", "session", "chartday", "machine", "note"
     key: str
     panel: int = 0
     hint: str = ""
@@ -1411,6 +1433,30 @@ def _project_label(path: str, zoomed: bool) -> str:
     return short_path(path, 22).rsplit("/", 1)[-1] or path
 
 
+def _machines_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
+    tile = _Tile("MACHINES", width)
+    if not c.machines:
+        tile.add("No machine history.", spans=[(0, 19, "dim")])
+    for machine in c.machines[: ctx.split_limit]:
+        status = machine.freshness(c.now)
+        # Protect the freshness text when a long name hits a narrow tile.
+        label = shorten(
+            "".join(ch if ch.isprintable() else " " for ch in machine.name),
+            tile.inner - display_width(status) - 3,
+        )
+        hint = (
+            f"{ctx.open_key} filters the explorer to this machine"
+            if machine.loaded
+            else "No history open for this machine"
+        )
+        tile.add(
+            f"{label} · {status}",
+            ("machine" if machine.loaded else "machine-info", machine.name, hint),
+            spans=[(display_width(label) + 3, display_width(status), "dim")],
+        )
+    return tile
+
+
 def _look_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
     tile = _Tile("WORTH A LOOK", width)
     if not c.outliers:
@@ -1445,12 +1491,15 @@ _BUILDERS: dict[str, Callable[[Cockpit, int, _Ctx], _Tile]] = {
     "models": _models_tile,
     "projects": _projects_tile,
     "look": _look_tile,
+    "machines": _machines_tile,
 }
 
 
 def _shown(c: Cockpit, widgets: Sequence[tuple[str, str]] | None) -> list[tuple[str, str]]:
     """The (widget, size) panels Home draws, in panel-number order."""
-    chosen = widgets if widgets is not None else [(w.key, w.size) for w in WIDGETS]
+    chosen = (
+        widgets if widgets is not None else [(w.key, w.size) for w in WIDGETS if w.default_show]
+    )
     shown = [(k, size) for k, size in chosen if k in WIDGET_BY_KEY]
     shown = [(PINNED_WIDGET, "full")] + [(k, z) for k, z in shown if k != PINNED_WIDGET]
     # No plan data, no PLANS panel (and no gap in the numbering).
