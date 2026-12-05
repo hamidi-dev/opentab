@@ -893,10 +893,10 @@ const projName = p => { const parts = shortPath(p).split('/').filter(Boolean);
 const MN = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const monthLabel = m => MN[+m.slice(5, 7) - 1] + ' ’' + m.slice(2, 4);
 const dt = s => (s || '').slice(0, 16).replace('T', ' ');
-function relAge(iso) {
+function relAge(iso, now) {
   if (!iso) return '';
   const t = Date.parse(iso); if (isNaN(t)) return '';
-  const s = (Date.now() - t) / 1000;
+  const s = ((now ? now.getTime() : Date.now()) - t) / 1000;
   if (s < 60) return 'just now';
   if (s < 3600) return Math.floor(s / 60) + 'm ago';
   if (s < 86400) return Math.floor(s / 3600) + 'h ago';
@@ -4505,7 +4505,7 @@ function homeActivity(w, now) {
   if (isNaN(t)) return h('span');
   const secs = (now.getTime() - t) / 1000;
   if (secs <= 90) return h('span', { class: 'hm-sel' }, 'working');
-  return h('span', { class: 'hm-dim' }, 'idle ' + relAge((w.last || w.date || '').replace(' ', 'T')).replace(' ago', ''));
+  return h('span', { class: 'hm-dim' }, 'idle ' + relAge((w.last || w.date || '').replace(' ', 'T'), now).replace(' ago', ''));
 }
 function homeMeter(frac, cls) {
   return h('span', { class: 'hm-meter' + (cls ? ' ' + cls : '') }, h('i', { style: 'width:' + Math.max(0, Math.min(100, frac * 100)) + '%' }));
@@ -4570,7 +4570,7 @@ function renderHome() {
   } else if (d.last) {
     nowRows.push(cell(1, 'session', d.last.id, 'Enter opens the session · ' + d.last.title,
       h('span', { class: 'hm-dim' }, 'Nothing running · last:'), h('span', { class: 'hm-title' }, d.last.title),
-      h('span', { class: 'hm-num' }, cash(costOf(d.last))), h('span', { class: 'hm-dim' }, relAge((d.last.last || d.last.date || '').replace(' ', 'T')))));
+      h('span', { class: 'hm-num' }, cash(costOf(d.last))), h('span', { class: 'hm-dim' }, relAge((d.last.last || d.last.date || '').replace(' ', 'T'), now))));
   }
   // [2] LAST 30 DAYS
   const peak = Math.max(0, ...d.spark);
