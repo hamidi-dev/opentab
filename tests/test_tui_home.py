@@ -327,31 +327,6 @@ def test_typical_session_ignores_crumbs_and_caps_the_ratio():
     assert found[0].text.startswith("$50.00 session, >20× typical")
 
 
-def test_layout_numbers_the_panels_and_hints_every_cell():
-    layout = home_views.home_layout(_cockpit(), 120, keys={"select": "Enter", "days": "h/l"})
-    text = "\n".join(layout.lines)
-    for n, name in enumerate(home_views.PANELS, 1):
-        assert f"[{n}] {name}" in text
-    assert {item.panel for item in layout.items} >= {1, 2, 3, 4}
-    assert all(item.hint.startswith("Enter opens") for item in layout.items)
-    day = next(item for item in layout.items if item.kind == "chartday")
-    assert day.key == TODAY.isoformat() and "h/l walk the days" in day.hint
-
-
-def test_panel_keys_jump_and_h_l_walk_the_chart_days():
-    app = _home_app()
-    _draw(app)
-    app.handle_key(None, ord("2"))
-    assert app.home_selected().panel == 2 and app.home_selected().kind == "chartday"
-    app.handle_key(None, ord("h"))
-    app.handle_key(None, ord("h"))
-    assert app.home_selected().key == (date.today() - timedelta(days=2)).isoformat()
-    app.handle_key(None, ord("1"))
-    assert app.home_selected().panel == 1
-    text = _draw(app)
-    assert "› Enter opens" in text
-
-
 def test_tab_steps_through_panels_and_wraps():
     app = _home_app()
     _draw(app)
@@ -368,22 +343,76 @@ def test_tab_steps_through_panels_and_wraps():
     assert app.home_selected().panel == panels[-1]
 
 
-def test_plan_meter_shows_in_now_and_demo_plan_alerts():
+def _demo_plans():
+    return home_views.plan_gauges(home_views.demo_plans_report(NOW.timestamp()), NOW.timestamp())
+
+
+def test_plans_get_their_own_panel_beside_now():
+    layout = home_views.home_layout(_cockpit(plans=_demo_plans()), 140)
+    text = "\n".join(layout.lines)
+    assert "[1] NOW" in text and "[2] PLANS" in text
+    top = layout.lines[0]
+    assert top.index("[2] PLANS") > top.index("[1] NOW")  # side by side, not stacked
+    assert "ChatGPT Plus" in text and "~ 74%" in text and " 38%" in text and "runs out" in text
+    assert any(item.panel == 2 for item in layout.items)
+    assert all(len(line) == 140 for line in layout.lines)
+    plain = home_views.home_layout(_cockpit(), 140)
+    assert "PLANS" not in "\n".join(plain.lines)  # no plan data, no empty panel
+
+
+def test_estimated_cockpit_marks_every_dollar_with_a_tilde():
+    layout = home_views.home_layout(_cockpit(estimated=True), 140)
+    text = "\n".join(layout.lines)
+    assert "API-equivalent estimates" in text
+    assert "~$6.00" in text and "~$14.00" in text and "~$30.00" in text
+    assert " $6.00" not in text.replace("~$6.00", "")
+
+
+def test_layout_numbers_the_panels_and_hints_every_cell():
     layout = home_views.home_layout(
-        _cockpit(
-            plans=home_views.plan_gauges(
-                home_views.demo_plans_report(NOW.timestamp()), NOW.timestamp()
-            )
-        ),
-        120,
+        _cockpit(plans=_demo_plans()), 140, keys={"select": "Enter", "days": "h/l"}
     )
     text = "\n".join(layout.lines)
-    assert "Plus" in text and "~ 74%" in text and "resets 2d" in text and "runs out" in text
+    for n, name in enumerate(home_views.PANELS, 1):
+        assert f"[{n}] {name}" in text
+    assert {item.panel for item in layout.items} >= {1, 2, 3, 4, 5}
+    assert all(item.hint.startswith("Enter") for item in layout.items)
+    day = next(item for item in layout.items if item.kind == "chartday")
+    assert day.panel == 3 and day.key == TODAY.isoformat() and "h/l walk the days" in day.hint
+
+
+def test_panel_keys_jump_and_h_l_walk_the_chart_days():
     app = _home_app()
-    app.store.demo = True
+    _draw(app)
+    app.handle_key(None, ord("3"))
+    assert app.home_selected().panel == 3 and app.home_selected().kind == "chartday"
+    app.handle_key(None, ord("h"))
+    app.handle_key(None, ord("h"))
+    assert app.home_selected().key == (date.today() - timedelta(days=2)).isoformat()
+    app.handle_key(None, ord("1"))
+    assert app.home_selected().panel == 1
+    assert "› Enter opens" in _draw(app)
+
+
+def test_home_switches_to_estimates_only_when_nothing_is_recorded():
+    app = _home_app()
+    app.show_api_prices = False  # recorded mode: what a subscription user sees by default
+    for w in app.loaded:
+        w.real_total_cost, w.api_total_cost = 0.0, 5.0
+    assert app._home_estimated(app.all_workflows)
+    app._home_cache = None
+    assert app.home_cockpit().estimated and app.home_cockpit().today == 5.0
+    for w in app.loaded:
+        w.real_total_cost = 4.0
+    assert not app._home_estimated(app.all_workflows)
+    app.show_api_prices = True  # `$` is the user's own choice; Home never doubles it
+    for w in app.loaded:
+        w.real_total_cost = 0.0
+    assert not app._home_estimated(app.all_workflows)
+    demo = _home_app()
+    demo.store.demo = True
     try:
-        report = app.home_plans_report()
-        assert report is app.home_plans_report()  # cached: the cockpit memo stays warm
-        assert report["plans"][0]["tier"] == "plus"
+        report = demo.home_plans_report()
+        assert report is demo.home_plans_report()  # cached: the cockpit memo stays warm
     finally:
-        app.store.demo = False
+        demo.store.demo = False

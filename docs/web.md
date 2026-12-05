@@ -16,9 +16,9 @@ work.
 
 ## Home
 
-The browser opens on the same Home as the terminal app: the live strip, the 30-day
+The browser opens on the same Home as the terminal app: Now, Plans, the 30-day
 chart with its day cursor, models, projects and **Worth a look**, with the same keys
-(`j`/`k`, `1`-`5`, `h`/`l`, `Enter`, `Esc`, `.`) and a **⌂ home** button in the
+(`j`/`k`, `1`-`6`, `Tab`, `h`/`l`, `Enter`, `Esc`, `.`) and a **⌂ home** button in the
 header. `$` re-prices it in place. Figures that need a session's turns or plan data
 (context fill, plan meters, retention) are computed when the page is generated, so a
 saved HTML file shows them as of then.

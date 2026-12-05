@@ -97,7 +97,14 @@ from opentab.persistence.notes import notes_path, read_notes, update_note
 from opentab.persistence.session_tags import MAX_BULK_SESSIONS, TagError, label_key, normalize_label
 from opentab.persistence.state import tags_enabled, update_star_request
 from opentab.presentation import themes
-from opentab.presentation.formatting import clip, clip_tail, display_width, short_path, shorten
+from opentab.presentation.formatting import (
+    clip,
+    clip_tail,
+    display_width,
+    money,
+    short_path,
+    shorten,
+)
 from opentab.presentation.heatmap import (
     HEAT_DEFAULT_LEVELS,
     HEAT_MAX_LEVELS,
@@ -920,6 +927,31 @@ class App:
         )
         return [("Claude Code", days, expiring)]
 
+    def _home_estimated(self, workflows) -> bool:
+        # Subscription usage records no dollars. When the scope's recorded spend is
+        # essentially nothing next to its list-price value, Home shows the estimates
+        # (marked ~) instead of a screen of $0.00. `$` itself stays the user's choice.
+        if self.store.demo or self.show_api_prices or not self._models_loaded:
+            return False
+        api = sum(w.api_total_cost for w in workflows)
+        real = sum(w.real_total_cost for w in workflows)
+        return api > 0 and real <= api * 0.01
+
+    def _home_models(self, workflows, estimated: bool) -> list[tuple[str, float]]:
+        totals: dict[str, float] = defaultdict(float)
+        for w in workflows:
+            for row in self.model_mix(w.id):
+                value = row.get("api_cost", row.get("cost")) if estimated else row.get("cost")
+                totals[str(row.get("model_name") or "unknown")] += float(value or 0)
+        return sorted(((n, c) for n, c in totals.items() if c > 0), key=lambda kv: -kv[1])
+
+    def _home_projects(self, workflows, cost_of) -> list[tuple[str, float]]:
+        # Worktrees fold to their git root, as the Projects sidebar groups them.
+        totals: dict[str, float] = defaultdict(float)
+        for w in workflows:
+            totals[self.project_root(w.directory) or "unknown"] += float(cost_of(w) or 0)
+        return sorted(((n, c) for n, c in totals.items() if c > 0), key=lambda kv: -kv[1])
+
     def home_plans_report(self) -> dict | None:
         # A fuller Plans feature wins when present; otherwise Home reads the latest
         # ChatGPT meters Codex logged. Demo shows an invented plan, never yours.
@@ -964,12 +996,14 @@ class App:
             return replace(self._home_cache[1], chart_day=self.home_chart_day)
         r = self.renderer
         combined = len({w.source for w in workflows}) > 1
+        estimated = self._home_estimated(workflows)
+        cost_of = (lambda w: w.api_total_cost) if estimated else (lambda w: w.total_cost)
         sessions = [
             home_views.HomeSession(
                 w.id,
                 w.created_at,
                 w.ended_at or w.created_at,
-                w.total_cost,
+                cost_of(w),
                 r._source_abbrev(w) if combined else "",
                 r.session_marks(w) + r.titled(w),
                 w.worked_seconds,
@@ -994,16 +1028,17 @@ class App:
         recent_models: list[tuple[str, float]] = []
         earlier_models: list[tuple[str, float]] = []
         if self._models_loaded:
-            models = tuple((n, float(it["cost"])) for n, it in self.aggregate_models(workflows))
+            models = tuple(self._home_models(workflows, estimated))
             week_start = (today - timedelta(days=6)).isoformat()
             month_start = (today - timedelta(days=36)).isoformat()
             recent = [w for w in workflows if w.created_at[:10] >= week_start]
             earlier = [w for w in workflows if month_start <= w.created_at[:10] < week_start]
-            recent_models = [(n, float(it["cost"])) for n, it in self.aggregate_models(recent)]
-            earlier_models = [(n, float(it["cost"])) for n, it in self.aggregate_models(earlier)]
+            recent_models = self._home_models(recent, estimated)
+            earlier_models = self._home_models(earlier, estimated)
             cache_hit, cache_prompt = self._home_cache_rates(workflows, {today.isoformat()})
             prior = {(today - timedelta(days=i)).isoformat() for i in range(1, 8)}
             cache_usual, _prompt = self._home_cache_rates(workflows, prior)
+        cash = (lambda v: "~" + money(v)) if estimated else money
         alerts = home_views.cockpit_alerts(
             live,
             plans,
@@ -1014,8 +1049,11 @@ class App:
             pace=pace,
             last_month=last_month,
             retention=self._home_retention(sessions, now),
+            cash=cash,
         )
-        alerts += home_views.find_outliers(sessions, daily, today, recent_models, earlier_models)
+        alerts += home_views.find_outliers(
+            sessions, daily, today, recent_models, earlier_models, cash=cash
+        )
         cockpit = home_views.Cockpit(
             now=now,
             live=live,
@@ -1030,14 +1068,13 @@ class App:
             month=spend["month"],
             usual_month=spend["usual_month"],
             models=models,
-            projects=tuple(
-                (name, float(item["cost"])) for name, item in self.project_rows(workflows)
-            ),
+            projects=tuple(self._home_projects(workflows, cost_of)),
             outliers=tuple(alerts),
             range_label=self.range_label(),
             plans=plans,
             pace=pace,
             chart_day=self.home_chart_day,
+            estimated=estimated,
         )
         self._home_cache = (key, cockpit)
         return cockpit
@@ -1086,9 +1123,9 @@ class App:
                     'keep Claude Code history: set "cleanupPeriodDays" in ~/.claude/settings.json'
                 )
             elif callable(getattr(self, "open_plans", None)):
-                self.open_plans()
+                self.open_plans()  # the fuller Plans overlay, where this build has it
             else:
-                self.notify("subscription details live in the Plans overlay")
+                self.notify("the plan's own 5-hour and weekly meters, as Codex last logged them")
         else:
             tab, kind = {"model": ("Models", "model"), "project": ("Projects", "project")}[
                 item.kind
@@ -1151,7 +1188,7 @@ class App:
                 self.home_chart_day += step  # walk the chart's day cursor
             else:
                 self._home_hop(items, act == "right")
-        elif act in ("panel_1", "panel_2", "panel_3", "panel_4", "panel_5"):
+        elif act in ("panel_1", "panel_2", "panel_3", "panel_4", "panel_5", "panel_6"):
             self._home_panel(int(act[-1]))
         elif act in ("next_panel", "prev_panel"):
             # Step to the next panel that has a cell, wrapping around.

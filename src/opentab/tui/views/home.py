@@ -15,7 +15,7 @@ session's turn rows arrive as None and render as a dash until they are known.
 from __future__ import annotations
 
 import calendar
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from statistics import median
@@ -31,7 +31,8 @@ CHART_ROWS = 4
 CHART_DAYS = 30
 TWO_COLUMNS_MIN = 96
 ALERT_LIMIT = 4
-PANELS = ("NOW", "LAST 30 DAYS", "MODELS", "PROJECTS", "WORTH A LOOK")
+PANELS = ("NOW", "PLANS", "LAST 30 DAYS", "MODELS", "PROJECTS", "WORTH A LOOK")
+PLANS_WIDTH = 40
 
 # Alert thresholds: loud enough to be worth a line, quiet when nothing stands out.
 SESSION_RATIO = 3.0
@@ -85,6 +86,8 @@ class PlanGauge:
     short: float | None  # 5-hour meter percent
     short_reset: str
     runs_out: str  # "Thu 14:00" when the week runs out before it resets, else ""
+    vendor: str = ""  # "ChatGPT", "Claude"
+    observed: str = ""  # age of the reading: "12m"
 
 
 @dataclass(frozen=True)
@@ -115,6 +118,7 @@ class Cockpit:
     plans: tuple[PlanGauge, ...] = ()
     pace: float | None = None  # this calendar month at its current pace
     chart_day: int = CHART_DAYS - 1  # the chart cursor, 0 = 29 days ago
+    estimated: bool = False  # dollars are API-equivalent estimates, not recorded spend
 
 
 @dataclass(frozen=True)
@@ -330,7 +334,21 @@ def plan_gauges(report: Mapping | None, now: float) -> tuple[PlanGauge, ...]:
         names = {"claude_pro": "Claude", "plus": "Plus", "pro": "Pro"}
         name = "Max" if tier.startswith("claude_max") else names.get(tier, "")
         name = name or str(entry.get("vendor") or entry.get("plan") or "plan")
-        out.append(PlanGauge(name, week, approx, week_reset, short, short_reset, runs_out))
+        observed = _epoch(entry.get("observed_at") or (report or {}).get("observed_at"))
+        age = _until(now + (now - observed), now) if observed is not None else ""
+        out.append(
+            PlanGauge(
+                name,
+                week,
+                approx,
+                week_reset,
+                short,
+                short_reset,
+                runs_out,
+                vendor=str(entry.get("vendor") or ""),
+                observed="" if age == "reset" else age,
+            )
+        )
     return tuple(out)
 
 
@@ -362,6 +380,7 @@ def find_outliers(
     today: date,
     recent_models: Sequence[tuple[str, float]] = (),
     earlier_models: Sequence[tuple[str, float]] = (),
+    cash: Callable[[float], str] = money,
 ) -> list[Outlier]:
     """Spend that stands out this week; an ordinary week returns none."""
     out: list[Outlier] = []
@@ -383,7 +402,7 @@ def find_outliers(
                 Outlier(
                     "session",
                     top.id,
-                    f"{money(top.cost)} session, {_ratio(top.cost, typical)} typical · {top.title}",
+                    f"{cash(top.cost)} session, {_ratio(top.cost, typical)} typical · {top.title}",
                 )
             )
     usual_days = [
@@ -399,7 +418,7 @@ def find_outliers(
         if usual > 0 and cost >= DAY_RATIO * usual:
             # Weekday by table, not strftime: the TUI runs under the user's locale.
             weekday = WEEKDAYS[datetime.strptime(peak, "%Y-%m-%d").weekday()]
-            text = f"{weekday} {peak[5:]}: {money(cost)}, {_ratio(cost, usual)} a usual day"
+            text = f"{weekday} {peak[5:]}: {cash(cost)}, {_ratio(cost, usual)} a usual day"
             out.append(Outlier("day", peak, text))
     recent_total = sum(cost for _name, cost in recent_models)
     earlier_total = sum(cost for _name, cost in earlier_models)
@@ -427,6 +446,7 @@ def cockpit_alerts(
     pace: float | None = None,
     last_month: float = 0.0,
     retention: Sequence[tuple[str, int, int]] = (),
+    cash: Callable[[float], str] = money,
 ) -> list[Outlier]:
     """Things that need attention now: full contexts, plans, cache, pace, retention.
 
@@ -464,7 +484,7 @@ def cockpit_alerts(
         text = f"cache hit {cache_hit:.0%} today, usually {cache_usual:.0%}"
         out.append(Outlier("day", today.isoformat(), text))
     if pace is not None and last_month > 0 and pace >= PACE_RATIO * last_month:
-        text = f"on pace for {money(pace)} this month, {_ratio(pace, last_month)} last month"
+        text = f"on pace for {cash(pace)} this month, {_ratio(pace, last_month)} last month"
         out.append(Outlier("trends", "Monthly", text))
     return out
 
@@ -551,6 +571,7 @@ def _bar_rows(
     empty: str,
     hint: str,
     limit: int = SPLIT_LIMIT,
+    cash: Callable[[float], str] = money,
 ) -> None:
     total = sum(cost for _key, _label, cost in rows)
     shown = [(k, lbl, c) for k, lbl, c in rows if c > 0][:limit]
@@ -558,13 +579,13 @@ def _bar_rows(
         tile.add(empty, spans=[(0, len(empty), "dim")])
         return
     name_w = max(8, min(22, tile.inner // 2 - 4))
-    money_w = max(9, max(len(money(c)) for _k, _l, c in shown))
+    money_w = max(9, max(len(cash(c)) for _k, _l, c in shown))
     bar_w = max(4, tile.inner - name_w - money_w - 8)
     top = shown[0][2]  # bars scale to the biggest row; the percentage stays of the total
     for key, label, cost in shown:
         share = cost / total
         bar = meter(cost / top, bar_w)
-        text = f"{pad(shorten(label, name_w), name_w)} {bar} {share:>4.0%} {money(cost):>{money_w}}"
+        text = f"{pad(shorten(label, name_w), name_w)} {bar} {share:>4.0%} {cash(cost):>{money_w}}"
         tile.add(text, (kind, key, f"{hint} · {label}"), spans=[(name_w + 1, bar_w, "bar")])
 
 
@@ -581,7 +602,9 @@ def _runs(cells: Sequence[tuple[str, str]], col0: int) -> list[tuple[int, int, s
     return out
 
 
-def _chart(tile: _Tile, c: Cockpit, rows: int, keys: Mapping[str, str]) -> None:
+def _chart(
+    tile: _Tile, c: Cockpit, rows: int, keys: Mapping[str, str], cash: Callable[[float], str]
+) -> None:
     days = len(c.spark) or CHART_DAYS
     pitch = max(1, tile.inner // days)
     bar_w = pitch - 1 if pitch >= 3 else pitch  # a gap between bars once there is room
@@ -607,17 +630,19 @@ def _chart(tile: _Tile, c: Cockpit, rows: int, keys: Mapping[str, str]) -> None:
     axis = [" "] * (days * pitch)
     first = (c.now.date() - timedelta(days=days - 1)).strftime("%m-%d")
     axis[: len(first)] = first
+    mark = cursor * pitch + bar_w // 2
     end = len(axis) - (pitch - bar_w)
+    if mark >= end - 6:
+        end = mark - 1  # the cursor sits on the last days: "today" moves left of it
     if end - 5 > len(first):
         axis[end - 5 : end] = "today"
-    mark = cursor * pitch + bar_w // 2
     if mark < len(axis):
         axis[mark] = "▲"
     tile.add("".join(axis), spans=[(0, len(first), "dim"), (end - 5, 5, "dim"), (mark, 1, "sel")])
     day = c.now.date() - timedelta(days=days - 1 - cursor)
     value = c.spark[cursor] if c.spark else 0.0
     weekday = WEEKDAYS[day.weekday()]
-    detail = f"{weekday} {day:%m-%d}  {money(value):>9}"
+    detail = f"{weekday} {day:%m-%d}  {cash(value):>10}"
     if c.usual_day:
         detail += f"  {_versus(value, c.usual_day)}"
     walk = keys.get("days", "")
@@ -627,16 +652,47 @@ def _chart(tile: _Tile, c: Cockpit, rows: int, keys: Mapping[str, str]) -> None:
         hint += f" · {walk} walk the days"
     tile.add(detail, ("chartday", day.isoformat(), hint), spans=[(0, len(weekday) + 6, "sel")])
     tile.add(
-        f"week  {money(c.week):>9}  {_versus(c.week, c.usual_week)}",
+        f"week  {cash(c.week):>10}  {_versus(c.week, c.usual_week)}",
         ("trends", "Weekly", f"{open_key} opens Trends · Weekly"),
     )
     tile.add(
-        f"month {money(c.month):>9}  {_versus(c.month, c.usual_month)}",
+        f"month {cash(c.month):>10}  {_versus(c.month, c.usual_month)}",
         ("trends", "Daily", f"{open_key} opens Trends · Daily"),
     )
     if c.pace is not None:
-        text = f"pace  {money(c.pace):>9}  this month at today's rate"
+        text = f"pace  {cash(c.pace):>10}  this month at today's rate"
         tile.add(text, ("trends", "Monthly", f"{open_key} opens Trends · Monthly"))
+
+
+def _plans_tile(plans: Sequence[PlanGauge], width: int, open_key: str) -> _Tile:
+    """[2] PLANS: each subscription's 5-hour and weekly meter, stacked."""
+    tile = _Tile(2, width)
+    gauge = max(8, tile.inner - 20)
+    for plan in plans:
+        heading = f"{plan.vendor} {plan.name}".strip() if plan.vendor != plan.name else plan.name
+        if plan.observed:
+            heading += f" · read {plan.observed} ago"
+        tile.add(
+            heading,
+            ("note", "plan", f"{open_key} explains where these meters come from"),
+            spans=[(0, len(plan.vendor or plan.name) + len(plan.name) + 1, "title")],
+        )
+        for label, pct, approx, reset in (
+            ("5h", plan.short, False, plan.short_reset),
+            ("week", plan.week, plan.week_approx, plan.week_reset),
+        ):
+            if pct is None:
+                text = f"{label:<5}{'reset' if reset == 'reset' else '—'}"
+                tile.add(text, spans=[(5, len(text) - 5, "dim")])
+                continue
+            role = "alert" if pct >= 100 else "warn" if pct >= PLAN_WARN_PCT else "bar"
+            mark = "~" if approx else " "
+            text = f"{label:<5}{meter(pct / 100, gauge)} {mark}{pct:>3.0f}%  {reset:>4}"
+            tile.add(text, spans=[(5, gauge, role)])
+        if plan.runs_out:
+            text = f"runs out {plan.runs_out}"
+            tile.add(text, spans=[(0, len(text), "alert")])
+    return tile
 
 
 def home_layout(
@@ -670,6 +726,8 @@ def _layout(
     width = max(60, width)
     c = cockpit
     open_key = keys.get("select", "")
+    # Subscription usage records $0: Home then shows list-price estimates, marked ~.
+    cash: Callable[[float], str] = (lambda v: "~" + money(v)) if c.estimated else money
     lines: list[str] = []
     items: list[HomeItem] = []
     spans: list[Span] = []
@@ -689,8 +747,10 @@ def _layout(
                 spans.append(Span(base + 1 + row, x0 + 2 + col, length, role))
             spans.append(Span(base, x0 + 3, display_width(tile.title), "title"))
 
-    # [1] NOW: running sessions, plan meters, today.
-    now = _Tile(1, width)
+    # [1] NOW: running sessions and today, with [2] PLANS beside it when there are plans.
+    plans_w = PLANS_WIDTH if c.plans and width >= TWO_COLUMNS_MIN else 0
+    now_title = "NOW · ~ API-equivalent estimates" if c.estimated else None
+    now = _Tile(1, width - plans_w if plans_w else width, now_title)
     launch = keys.get("launch", "")
     if c.live:
         cells = max(6, min(14, now.inner // 8))
@@ -709,11 +769,11 @@ def _layout(
                 if live.turns_left is not None
                 else ""
             )
-            tail = f"{pad(model, 16)} {turns:>9} {money(s.cost):>9}  {ctx} {eta:>10} {local_age(s.last_active, c.now):>4}"
+            tail = f"{pad(model, 16)} {turns:>9} {cash(s.cost):>10}  {ctx} {eta:>10} {local_age(s.last_active, c.now):>4}"
             title_w = max(10, now.inner - display_width(tail) - 6)
             prefix = f"● {pad(s.harness, 3) if s.harness else ''}{pad(shorten(s.title, title_w), title_w)} "
             text = prefix + tail
-            ctx_at = display_width(prefix) + 16 + 1 + 9 + 1 + 9 + 2 + 4
+            ctx_at = display_width(prefix) + 16 + 1 + 9 + 1 + 10 + 2 + 4
             hot = (live.context or 0) >= CONTEXT_ALERT
             hint = f"{open_key} opens the session · {s.title}"
             if launch:
@@ -726,39 +786,18 @@ def _layout(
     elif c.last is not None:
         text = (
             f"Nothing running · last: {shorten(c.last.title, max(10, now.inner - 40))} "
-            f"{money(c.last.cost)}, {local_age(c.last.last_active, c.now)} ago"
+            f"{cash(c.last.cost)}, {local_age(c.last.last_active, c.now)} ago"
         )
         hint = f"{open_key} opens the session · {c.last.title}"
         now.add(text, ("session", c.last.id, hint), spans=[(0, 15, "dim")])
     else:
         now.add("No sessions recorded yet.", spans=[(0, 25, "dim")])
-    for plan in c.plans:
-        gauge = max(8, min(20, now.inner // 6))
-        name = pad(plan.name, 7)
-        if plan.week is None:
-            week = f"week {'reset' if plan.week_reset == 'reset' else '—':<{gauge + 6}}"
-            week_spans = []
-        else:
-            approx = "~" if plan.week_approx else " "
-            week = f"week {meter(plan.week / 100, gauge)} {approx}{plan.week:>3.0f}%"
-            role = "alert" if plan.week >= 100 else "warn" if plan.week >= PLAN_WARN_PCT else "bar"
-            week_spans = [(len(name) + 5, gauge, role)]
-        resets = f"resets {plan.week_reset}" if plan.week_reset not in ("", "reset") else ""
-        short = ""
-        if plan.short is not None:
-            short = f"5h {plan.short:>3.0f}%" + (
-                f" ({plan.short_reset})" if plan.short_reset else ""
-            )
-        runs = f"runs out {plan.runs_out}" if plan.runs_out else ""
-        text = f"{name}{week}  {resets:<11} {short:<14} {runs}"
-        runs_spans = [(text.index(runs), len(runs), "alert")] if runs else []
-        now.add(text, spans=[(0, len(name), "title"), *week_spans, *runs_spans])
     gauge_w = max(8, min(24, now.inner // 5))
     frac = (c.today / c.usual_day) if c.usual_day else 0.0
     usual = f"{frac:.0%} of a usual day" if c.usual_day else "building your baseline…"
-    burn = f"burn {money(c.burn)}/worked h" if c.burn is not None else "burn —"
+    burn = f"burn {cash(c.burn)}/worked h" if c.burn is not None else "burn —"
     cache = f"cache hit {c.cache_hit:.0%}" if c.cache_hit is not None else "cache hit —"
-    head = f"today {money(c.today):>9}  "
+    head = f"today {cash(c.today):>10}  "
     today_line = f"{head}{meter(min(frac, 1.0), gauge_w)} {usual}   {burn}   {cache}"
     today_role = "alert" if frac > 1.5 else "bar"
     now.add(
@@ -766,17 +805,23 @@ def _layout(
         ("day", c.now.date().isoformat(), f"{open_key} opens today in the explorer"),
         spans=[(display_width(head), gauge_w, today_role)],
     )
-    place([now], [0])
+    plans = _plans_tile(c.plans, plans_w or width, open_key) if c.plans else None
+    if plans is not None and plans_w:
+        place([now, plans], [0, width - plans_w])
+    else:
+        place([now], [0])
+        if plans is not None:
+            place([plans], [0])
 
     two = width >= TWO_COLUMNS_MIN
     left_w = width // 2 if two else width
     right_w = width - left_w if two else width
 
     peak = max(c.spark, default=0.0)
-    chart = _Tile(2, left_w, f"LAST 30 DAYS · peak {money(peak)}" if peak > 0 else None)
-    _chart(chart, c, chart_rows, keys)
+    chart = _Tile(3, left_w, f"LAST 30 DAYS · peak {cash(peak)}" if peak > 0 else None)
+    _chart(chart, c, chart_rows, keys, cash)
 
-    models = _Tile(3, right_w, f"MODELS · {c.range_label}")
+    models = _Tile(4, right_w, f"MODELS · {c.range_label}")
     if c.models is None:
         models.add("loading…", spans=[(0, 8, "dim")])
     else:
@@ -787,9 +832,10 @@ def _layout(
             "No priced model usage.",
             f"{open_key} opens Trends · Models",
             limit=len(chart.rows),
+            cash=cash,
         )
 
-    projects = _Tile(4, left_w, f"PROJECTS · {c.range_label}")
+    projects = _Tile(5, left_w, f"PROJECTS · {c.range_label}")
     _bar_rows(
         projects,
         [(p, short_path(p, 22).rsplit("/", 1)[-1] or p, cost) for p, cost in c.projects],
@@ -797,9 +843,10 @@ def _layout(
         "No project spend.",
         f"{open_key} opens Trends · Projects",
         limit=split_limit,
+        cash=cash,
     )
 
-    look = _Tile(5, right_w)
+    look = _Tile(6, right_w)
     if c.outliers:
         for o in c.outliers[: max(ALERT_LIMIT, split_limit)]:
             hint = {
