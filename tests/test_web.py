@@ -5315,7 +5315,7 @@ def test_web_home_layout_saves_only_home_widgets_from_the_served_picker():
             )
             assert status == 200 and body["ok"]
             assert body["order"][:3] == [
-                ["now", True, "full"],
+                ["now", True, "2/3"],
                 ["calendar", True, "full"],
                 ["look", False, "2/3"],
             ]
