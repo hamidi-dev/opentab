@@ -411,6 +411,10 @@ class App:
     TOAST_TTL = {"success": 6.0, "info": 8.0, "warn": 12.0, "error": 12.0, "release": 10.0}
     TOAST_MAX = 3
     TOAST_POLL_MS = 200
+    HOME_TICK_MS = 1000
+    HOME_REFRESH_S = 15.0  # quiet reload cadence while Home is on screen
+    HOME_REFRESH_SLOW_S = 60.0  # after a reload that took too long
+    HOME_REFRESH_BUDGET_S = 0.5
     # History is in-memory and expiry-independent; unlike notes, notices are not authored data.
     TOAST_LOG_MAX = 200
     # Defaults also support test instances built with __new__.
@@ -876,6 +880,38 @@ class App:
         self._home_return = False
         self.home = True
 
+    def _home_tick(self) -> None:
+        """Quietly reload while Home is on screen, so NOW and PLANS stay current.
+
+        Only on an idle wake with nothing else open; a slow reload backs the cadence
+        off, so a large history never makes Home stutter every few seconds.
+        """
+        if (
+            self.overlay_top != "home"
+            or self.store.demo
+            or self.startup_warning is not None
+            or self.help
+            or self.whats_new
+            or self.launch_menu is not None
+            or self.range_picker is not None
+            or any((self.theme_menu, self.source_menu, self.machine_menu, self.harness_menu))
+        ):
+            return
+        now = time.monotonic()
+        last = getattr(self, "_home_refreshed", None)
+        if last is None:
+            self._home_refreshed = now  # the data on screen is as of opening Home
+            return
+        every = getattr(self, "_home_refresh_every", self.HOME_REFRESH_S)
+        if now - last < every:
+            return
+        self.reload(quiet=True)
+        took = time.monotonic() - now
+        self._home_refreshed = time.monotonic()
+        self._home_refresh_every = (
+            self.HOME_REFRESH_SLOW_S if took > self.HOME_REFRESH_BUDGET_S else self.HOME_REFRESH_S
+        )
+
     def _home_live(self, session: home_views.HomeSession) -> home_views.LiveSession:
         # Model, turns and context outlook from the session's turn rows. Those are a
         # lazy session extra: read only for the few running sessions, after the first frame.
@@ -1017,6 +1053,7 @@ class App:
                 r.session_marks(w) + r.titled(w),
                 w.worked_seconds,
                 w.source,
+                os.path.basename((self.project_root(w.directory) or "").rstrip("/")),
             )
             for w in workflows
         ]
@@ -1097,7 +1134,9 @@ class App:
                 filter(None, (self.keymap.label("home", a) for a in ("left", "right")))
             ),
         }
-        return home_views.home_layout(self.home_cockpit(), width, glyphs, keys, height)
+        # The digest is memoized per minute; ages and working/idle read the clock now.
+        cockpit = replace(self.home_cockpit(), now=datetime.now())
+        return home_views.home_layout(cockpit, width, glyphs, keys, height)
 
     def home_items(self) -> tuple[home_views.HomeItem, ...]:
         # The cells the last frame drew, so key ordinals match the screen.
@@ -1255,6 +1294,7 @@ class App:
             self.prompt_range(stdscr)
         elif act == "reload":
             self.reload()
+            self._home_refreshed = time.monotonic()
         return True  # everything else is swallowed, like the other overlays
 
     def _mouse_home(
@@ -5213,8 +5253,9 @@ class App:
         )
 
     @debug.timed("app.reload")
-    def reload(self) -> None:
+    def reload(self, quiet: bool = False) -> None:
         debug.event("app.invalidate", layer="session_details_and_projections", reason="reload")
+        self._home_plans_cache = None  # plan files are re-read with everything else
         self._close_conversation_search()
         self._invalidate_changes()
         anchor = self.selection_anchor()
@@ -5284,7 +5325,7 @@ class App:
                 ordinal = next(i for i, row in enumerate(rows) if row["_node_index"] == matches[0])
                 self.open_subagent_drill(ordinal)
                 self.scroll = detail_scroll
-        if notes_ok:
+        if notes_ok and not quiet:
             self.notify("reloaded", "success")
 
     def can_refresh_machines(self) -> bool:
@@ -8537,14 +8578,15 @@ class App:
         # Poll for worker completion and toast expiry without requiring a keystroke.
         if self.conversation_search is not None and self.conversation_search.active:
             return 50
-        return (
-            self.TOAST_POLL_MS
-            if self.toasts
+        if (
+            self.toasts
             or self._remote_trace_job is not None
             or self._change_pending
             or self._price_refresh_job is not None
-            else -1
-        )
+        ):
+            return self.TOAST_POLL_MS
+        # Home ticks once a second so ages and working/idle states move on their own.
+        return self.HOME_TICK_MS if self.overlay_top == "home" else -1
 
     @staticmethod
     def _conversation_harness(workflow: Workflow, store) -> str:
@@ -8770,6 +8812,7 @@ class App:
                 stdscr.timeout(timeout_ms)
                 key = self._read_key(stdscr, timeout_ms)
             if key == -1:
+                self._home_tick()
                 continue  # idle wake: check expiry and workers, then repaint
             follows = self._pending_follows()
             if not self.handle_key(stdscr, key) or not self._drain_repeats(stdscr, key, follows):

@@ -368,6 +368,7 @@ tr.nested td{padding-left:46px}
 .hm-meter i{display:block;height:100%;background:var(--accent)}
 .hm-meter.warn i{background:var(--warn, #c98500)}
 .hm-meter.hot i{background:var(--bad, #e5534b)}
+.hm-meter.stale i{background:var(--ink2);opacity:.6}
 .hm-ctx{display:flex;align-items:center;gap:4px;min-width:170px}
 .hm-bars{position:relative;display:flex;align-items:flex-end;gap:2px;height:120px;padding:2px 0}
 .hm-bars i{flex:1;background:var(--accent);opacity:.75;border-radius:1px 1px 0 0;cursor:pointer}
@@ -4491,6 +4492,14 @@ function homeVersus(value, usual) {
   if (r >= 0.85 && r <= 1.15) return '≈ usual';
   return (r > 1 ? '▲' : '▼') + homeRatio(value, usual) + ' usual';
 }
+// "working" while the agent logged something in the last 90 seconds, else "idle 7m".
+function homeActivity(w, now) {
+  const t = Date.parse((w.last || w.date || '').replace(' ', 'T'));
+  if (isNaN(t)) return h('span');
+  const secs = (now.getTime() - t) / 1000;
+  if (secs <= 90) return h('span', { class: 'hm-sel' }, 'working');
+  return h('span', { class: 'hm-dim' }, 'idle ' + relAge((w.last || w.date || '').replace(' ', 'T')).replace(' ago', ''));
+}
 function homeMeter(frac, cls) {
   return h('span', { class: 'hm-meter' + (cls ? ' ' + cls : '') }, h('i', { style: 'width:' + Math.max(0, Math.min(100, frac * 100)) + '%' }));
 }
@@ -4541,7 +4550,7 @@ function renderHome() {
         h('span', { class: 'hm-num' }, cash(costOf(w))),
         h('span', { class: 'hm-ctx' }, 'ctx ', ctx == null ? '—' : [homeMeter(ctx, ctx >= 0.8 ? 'hot' : ''), ' ' + Math.round(ctx * 100) + '% ' + (lv.trend || '')]),
         h('span', { class: 'hm-dim' }, lv.turnsLeft === 0 ? 'full now' : lv.turnsLeft != null ? 'full ~' + lv.turnsLeft + 't' : ''),
-        h('span', { class: 'hm-dim' }, relAge((w.last || w.date || '').replace(' ', 'T')))));
+        homeActivity(w, now)));
     }
   } else if (d.last) {
     nowRows.push(cell(1, 'session', d.last.id, 'Enter opens the session · ' + d.last.title,
@@ -4595,11 +4604,11 @@ function renderHome() {
       HOME_DATA.plans.length ? tile(2, 'PLANS', ...HOME_DATA.plans.flatMap(p => [
         cell(2, 'note', 'plan:' + p.vendor, 'Enter explains where these meters come from',
           h('b', null, ((p.vendor && p.vendor !== p.name ? p.vendor + ' ' : '') + p.name)),
-          h('span', { class: 'hm-dim' }, p.observed ? 'read ' + p.observed : '')),
+          h('span', { class: 'hm-dim' }, (p.observed ? 'read ' + p.observed : '') + (p.stale ? ' · may be out of date' : ''))),
         ...[['5h', p.short, false, p.short_reset], ['week', p.week, p.week_approx, p.week_reset]].map(([label, pct, approx, reset]) =>
           h('div', { class: 'hm-plan' }, h('span', { class: 'hm-dim' }, label),
             pct == null ? h('span', { class: 'hm-dim' }, reset === 'reset' ? 'reset' : '—')
-              : [homeMeter(pct / 100, pct >= 100 ? 'hot' : pct >= 80 ? 'warn' : ''),
+              : [homeMeter(pct / 100, p.stale ? 'stale' : pct >= 100 ? 'hot' : pct >= 80 ? 'warn' : ''),
                  h('span', { class: 'hm-num' }, (approx ? '~' : '') + Math.round(pct) + '%'),
                  h('span', { class: 'hm-dim' }, reset)])),
         p.runs_out ? h('div', { class: 'hm-plan' }, h('span', { class: 'hm-alert' }, 'runs out ' + p.runs_out)) : null,

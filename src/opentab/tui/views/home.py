@@ -25,6 +25,8 @@ from opentab.presentation.formatting import display_width, money, pad, short_pat
 SPARK = "▁▂▃▄▅▆▇█"
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 LIVE_MINUTES = 20
+WORKING_SECONDS = 90  # activity this recent means the agent is still at it
+PLAN_STALE_SECONDS = 30 * 60
 LIVE_LIMIT = 3
 SPLIT_LIMIT = 4
 CHART_ROWS = 4
@@ -65,6 +67,7 @@ class HomeSession:
     title: str
     worked_seconds: float | None = None
     source: str = ""  # full harness name, for retention
+    project: str = ""  # short project name
 
 
 @dataclass(frozen=True)
@@ -88,6 +91,7 @@ class PlanGauge:
     runs_out: str  # "Thu 14:00" when the week runs out before it resets, else ""
     vendor: str = ""  # "ChatGPT", "Claude"
     observed: str = ""  # age of the reading: "12m ago", "just now"
+    stale: bool = False  # the reading is old enough that the meter may have moved
 
     @property
     def label(self) -> str:
@@ -188,6 +192,17 @@ def local_age(ts: str, now: datetime) -> str:
     if secs < 86400:
         return f"{int(secs // 3600)}h"
     return f"{int(secs // 86400)}d"
+
+
+def activity(session: HomeSession, now: datetime) -> str:
+    """ "working" while the agent logged something in the last moments, else "idle 7m"."""
+    then = _parse(session.last_active or session.started)
+    if then is None:
+        return ""
+    secs = (now - then).total_seconds()
+    if secs <= WORKING_SECONDS:
+        return "working"
+    return f"idle {local_age(session.last_active, now)}"
 
 
 def is_live(session: HomeSession, now: datetime, minutes: int = LIVE_MINUTES) -> bool:
@@ -366,6 +381,7 @@ def plan_gauges(report: Mapping | None, now: float) -> tuple[PlanGauge, ...]:
                 runs_out,
                 vendor=str(entry.get("vendor") or ""),
                 observed="" if age.startswith("reset") else age,
+                stale=observed is not None and now - observed > PLAN_STALE_SECONDS,
             )
         )
     return tuple(out)
@@ -705,6 +721,8 @@ def _plans_tile(plans: Sequence[PlanGauge], width: int, open_key: str) -> _Tile:
         heading = plan.label
         if plan.observed:
             heading += f" · read {plan.observed}"
+        if plan.stale:
+            heading += " · stale"  # fits the narrow tile; meters below dim too
         tile.add(
             heading,
             ("note", f"plan:{plan.vendor}", f"{open_key} explains where these meters come from"),
@@ -719,6 +737,8 @@ def _plans_tile(plans: Sequence[PlanGauge], width: int, open_key: str) -> _Tile:
                 tile.add(text, spans=[(5, len(text) - 5, "dim")])
                 continue
             role = "alert" if pct >= 100 else "warn" if pct >= PLAN_WARN_PCT else "bar"
+            if plan.stale:
+                role = "dim"  # an old reading should not shout
             mark = "~" if approx else " "
             text = f"{label:<5}{meter(pct / 100, gauge)} {mark}{pct:>3.0f}%  {reset:>4}"
             tile.add(text, spans=[(5, gauge, role)])
@@ -804,19 +824,27 @@ def _layout(
                 if live.turns_left is not None
                 else ""
             )
-            tail = f"{pad(model, 16)} {turns:>9} {cash(s.cost):>10}  {ctx} {eta:>10} {local_age(s.last_active, c.now):>4}"
+            state = activity(s, c.now)
+            tail = f"{pad(model, 16)} {turns:>9} {cash(s.cost):>10}  {ctx} {eta:>10} {state:>9}"
             title_w = max(10, now.inner - display_width(tail) - 6)
-            prefix = f"● {pad(s.harness, 3) if s.harness else ''}{pad(shorten(s.title, title_w), title_w)} "
+            where = f" · {s.project}" if s.project else ""
+            label = shorten(s.title, max(4, title_w - len(where))) + where
+            prefix = f"● {pad(s.harness, 3) if s.harness else ''}{pad(shorten(label, title_w), title_w)} "
             text = prefix + tail
             ctx_at = display_width(prefix) + 16 + 1 + 9 + 1 + 10 + 2 + 4
             hot = (live.context or 0) >= CONTEXT_ALERT
+            state_at = display_width(text) - len(state)
             hint = f"{open_key} opens the session · {s.title}"
             if launch:
                 hint += f" · {launch} resumes it"
             now.add(
                 text,
                 ("session", s.id, hint),
-                spans=[(0, 1, "bar"), (ctx_at, cells, "alert" if hot else "bar")],
+                spans=[
+                    (0, 1, "bar" if state == "working" else "dim"),
+                    (ctx_at, cells, "alert" if hot else "bar"),
+                    (state_at, len(state), "sel" if state == "working" else "dim"),
+                ],
             )
     elif c.last is not None:
         text = (
