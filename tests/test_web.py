@@ -5700,3 +5700,22 @@ def test_web_enter_on_the_chart_row_opens_its_day_and_zoom_keeps_the_panel():
     assert "cell.kind === 'day' || cell.kind === 'chartday'" in body
     zoom = re.search(r"^function homeZoom\(widget\) \{.*?^\}", js, re.M | re.S)[0]
     assert "c.panel === cur.panel" in zoom  # the same session's cell in its own panel
+
+
+def test_web_home_hop_steps_to_the_nearest_tile_on_a_shared_line():
+    # TUI parity (_home_hop): four tiles in a row share their top; h/l step one tile.
+    node = shutil.which("node")
+    assert node is not None, "Node.js is required for browser navigation parity"
+    source = _js_source()
+    shipped = source[source.index("function homeHop(") : source.index("function homeZoom(")]
+    script = (
+        "const box = l => ({ getBoundingClientRect: () => ({ top: 10, left: l, right: l + 80 }) });\n"
+        "const HOME = { cells: [0, 100, 200, 300].map(l => ({ el: box(l) })), index: 3 };\n"
+        "const paintHomeCursor = () => {}, seen = [];\n"
+        + shipped
+        + "\nfor (const right of [false, false, false, true]) { homeHop(right); seen.push(HOME.index); }"
+        + "\nconsole.log(JSON.stringify(seen));"
+    )
+    result = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == [2, 1, 0, 1]

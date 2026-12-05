@@ -130,3 +130,61 @@ def test_fetch_sends_the_bearer_token_only_to_grok_and_hides_bodies():
         assert "401" in str(exc) and "secret" not in str(exc) and "tok" not in str(exc)
     assert seen == {"url": grok_usage.USAGE_URL, "auth": "Bearer tok"}
     assert seen["url"].startswith("https://cli-chat-proxy.grok.com/")
+
+
+def test_log_reads_check_msg_and_reject_infinite_numbers():
+    with tempfile.TemporaryDirectory() as root:
+        fake = json.dumps(
+            {
+                "ts": "2026-11-27T00:00:00Z",
+                "msg": "debug",
+                "tag": "billing: fetched credits config",  # the marker, unescaped, elsewhere
+                "ctx": {"config": dict(CONFIG, creditUsagePercent=99.0)},
+            }
+        )
+        home = _grok_home(root, [_log_line("2026-11-26T17:14:46.123456789Z", CONFIG), fake])
+        entry = grok_usage.latest_logged_reading(home)
+        assert entry["limits"][0]["used_pct"] == 2.0  # the debug line is not a reading
+        assert entry["observed_at"] > 0  # a nanosecond fraction still parses
+    huge = dict(CONFIG, currentPeriod={"type": "USAGE_PERIOD_TYPE_WEEKLY", "end": 1e309})
+    assert grok_usage.billing_limits(huge) == {"7d": [2.0, None]}
+    assert grok_usage.billing_limits(dict(CONFIG, creditUsagePercent=float("inf"))) == {}
+
+
+def test_an_unreadable_log_is_retried_and_rotated_files_leave_the_cache():
+    with tempfile.TemporaryDirectory() as root:
+        home = _grok_home(root, [_log_line("2026-11-26T17:14:46Z", CONFIG)])
+        path = os.path.join(home, "logs", "unified.jsonl")
+        real_open = open
+
+        def refuse(p, *a, **k):
+            if p == path:
+                raise PermissionError(p)
+            return real_open(p, *a, **k)
+
+        from unittest.mock import patch
+
+        with patch("builtins.open", refuse):
+            assert grok_usage.latest_logged_reading(home) is None
+        assert grok_usage.latest_logged_reading(home) is not None  # not cached as empty
+        os.rename(path, path + ".1")
+        grok_usage.latest_logged_reading(home)
+        assert path not in grok_usage._log_cache
+
+
+def test_an_answer_without_a_config_is_an_error_and_the_token_follows_grok_dir():
+    with tempfile.TemporaryDirectory() as root:
+        error = grok_usage.refresh(5.0, token_reader=lambda: "t", fetcher=lambda t: {}, root=root)
+        assert error and "unexpected shape" in error
+        assert plan_readings.latest_grok_reading(root) is None
+        issuer = grok_usage.ISSUER + "::client"
+        profile = _grok_home(
+            os.path.join(root, "b"),
+            auth={issuer: {"key": "b-tok", "expires_at": "2999-01-01T00:00:00Z"}},
+        )
+        sent = []
+        payload = {"config": CONFIG, "subscription_tier": "SuperGrok"}
+        grok_usage.refresh(
+            6.0, fetcher=lambda t: sent.append(t) or payload, root=root, grok_dir=profile
+        )
+        assert sent == ["b-tok"]

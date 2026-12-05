@@ -7146,7 +7146,9 @@ class Renderer:
                 x += len(run)
             for k, pick in enumerate(layout.picks):
                 if pick.line == index:  # before the rows: a cell inside an item line wins
-                    self.regions.append(("homepick", ly, pick.column, pick.column, k))
+                    self.regions.append(
+                        ("homepick", ly, pick.column, pick.column + pick.width - 1, k)
+                    )
             for k, item in enumerate(items):
                 if item.line == index:
                     cell = at(item.column, item.length)

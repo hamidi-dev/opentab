@@ -1137,9 +1137,12 @@ class App:
             for provider in go:
                 if not allowed(provider):
                     continue
+                # Grok reads the sign-in of the home this App reads (--grok-dir), the
+                # one whose login was offered; the others have a single login location.
+                extra = {"grok_dir": self._grok_dir()} if provider == "grok" else {}
                 try:
                     error = self.USAGE_PROVIDERS[provider][0].refresh(
-                        allowed=lambda p=provider: allowed(p)
+                        allowed=lambda p=provider: allowed(p), **extra
                     )
                 except Exception as exc:  # noqa: BLE001 -- report, never kill the TUI
                     error = f"usage read failed: {type(exc).__name__}"
@@ -1728,13 +1731,15 @@ class App:
         if not items:
             return
         cur = items[max(0, min(self.home_index, len(items) - 1))]
+        # Nearest line first, then the nearest column: four tiles in a row share a
+        # line, and Left from the fourth must reach the third, not the first.
         side = [
-            (abs(it.line - cur.line), i)
+            (abs(it.line - cur.line), abs(it.column - cur.column), i)
             for i, it in enumerate(items)
             if (it.column > cur.column if right else it.column < cur.column)
         ]
         if side:
-            self.home_index = min(side)[1]
+            self.home_index = min(side)[2]
 
     # cursor line -> its grid
     _HOME_GRIDS = {"calday": "calendar", "chartday": "chart", "monthday": "month"}
@@ -1875,6 +1880,7 @@ class App:
     ) -> bool:
         n = len(self.home_items())
         if up or down:
+            self.home_focus = ""  # the wheel moves the Home cursor, so it leaves a grid
             self.home_index = max(0, min(self.home_index + (1 if down else -1), max(0, n - 1)))
             return True
         target = self.renderer.hit(my, mx) if (click or double) else None

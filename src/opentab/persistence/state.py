@@ -281,11 +281,17 @@ def save_state(app: App) -> None:
             )
         # A range written by an older build is dead weight now; drop it on the next save.
         current.pop("range", None)
+        # Home's layout is written only when this App changed it: an unchanged copy from
+        # startup must not undo a layout the served browser (or another window) saved.
+        home_baseline = getattr(app, "_home_widgets_baseline", None)  # None: never restored
+        if home_baseline is not None and app.home_widgets == home_baseline:
+            data.pop("home_widgets")
         current.update(data)
         if _write_state(current, path):
             # Track what this App saved, not the merged disk sets: importing external
             # edits into the baseline alone would undo them on the next unchanged save.
             app._state_set_baseline = local_sets
+            app._home_widgets_baseline = json.loads(json.dumps(app.home_widgets))
 
 
 def update_home_widgets(build, path: str | None = None) -> list | None:
@@ -435,6 +441,7 @@ def apply_state(app: App, args: argparse.Namespace, state: dict) -> None:
     if isinstance(marks, list):
         app.bookmarks = {m for m in marks if isinstance(m, str) and m}
     app._state_set_baseline = {key: set(getattr(app, key)) for key in MUTABLE_SET_KEYS}
+    app._home_widgets_baseline = json.loads(json.dumps(app.home_widgets))  # a deep copy
     # Repricing remains deferred to the model scan; restore only an explicit saved flag.
     saved_api = state.get("show_api_prices")
     if saved_api is not None and not app.store.demo:
