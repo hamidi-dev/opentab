@@ -37,7 +37,6 @@ def _cockpit(**over):
         month=60.0,
         usual_month=40.0,
         models=(("anthropic/opus", 30.0), ("openai/gpt", 10.0)),
-        projects=(("/tmp/web", 25.0), ("/tmp/api", 15.0)),
         outliers=(),
     )
     base.update(over)
@@ -104,12 +103,12 @@ def test_layout_has_the_strip_and_four_tiles_side_by_side():
     live = home_views.LiveSession(_session("run", "2026-06-20 14:55:00", 4.0, "fix login"), 0.71)
     layout = home_views.home_layout(_cockpit(live=(live,)), 120, home_views.HEAVY_GLYPHS)
     text = "\n".join(layout.lines)
-    for title in ("NOW", "LAST 30 DAYS", "MODELS", "PROJECTS", "WORTH A LOOK"):
+    for title in ("NOW", "TODAY", "LAST 30 DAYS", "MODELS", "WORTH A LOOK"):
         assert title in text
     assert "ctx" in text and "71%" in text and "300% of a usual day" in text
     kinds = [item.kind for item in layout.items]
     assert kinds[0] == "explorer" and kinds[1] == "session"  # today leads NOW
-    assert {"trends", "model", "project"} <= set(kinds)
+    assert {"trends", "model"} <= set(kinds)
     models = [item for item in layout.items if item.kind == "model"]
     assert models[0].column > 60  # the Models tile sits in the right-hand column
     assert all(len(line) == 120 for line in layout.lines)
@@ -130,6 +129,126 @@ def test_models_wait_for_the_scan_and_nothing_running_points_at_the_last_session
     assert "loading…" in text and "Nothing running · last: old task" in text
     assert layout.items[0].kind == "explorer"  # Home opens on today: Enter = the explorer
     assert layout.items[1].kind == "session" and layout.items[1].key == "last"
+    scoped = home_views.home_layout(_cockpit(last=last, scope="Grok"), 120)
+    assert "Nothing running in Grok · last: old task" in "\n".join(scoped.lines)
+
+
+def _at(hh, mm):
+    return NOW.replace(hour=hh, minute=mm, second=0).timestamp()
+
+
+def test_lane_points_take_request_times_and_each_message_once():
+    rows = [
+        {"time": "2026-06-20 09:00:05", "prompt_id": "p1"},
+        {"time": "2026-06-20 09:00:40", "prompt_id": "p1"},
+        {"time": "2026-06-20 09:01:00", "prompt_id": "p1", "depth": 1},  # a subagent works
+        {"time": "2026-06-20 09:20:00", "prompt_id": "p2"},
+        {"time": "garbage"},
+    ]
+    times, prompts = home_views.lane_points(rows)
+    assert len(times) == 4 and times == tuple(sorted(times))
+    assert prompts == (times[0], times[3])
+
+
+def test_lane_cells_mark_work_waits_messages_and_a_running_end():
+    s = _session("a", "2026-06-20 09:00:00")
+    busy = tuple(_at(9, m) for m in range(0, 30, 2))
+    lane = home_views.Lane(s, busy + (_at(10, 0), _at(10, 10)), (_at(9, 0), _at(10, 0)))
+    cells = home_views.lane_cells(lane, _at(9, 0), _at(11, 0), 12)  # ten minutes a cell
+    assert cells[:3] == ["prompt", "work", "work"]
+    assert cells[3:6] == ["idle"] * 3  # waiting for the next message is not work
+    assert cells[6] == "prompt" and cells[7] == "work" and cells[8:] == [""] * 4
+    live = home_views.lane_cells(home_views.Lane(s, busy, live=True), _at(9, 0), _at(11, 0), 12)
+    assert live[-1] == "live" and live[5] == "idle"  # still open: idle up to now
+    long_gap = home_views.Lane(s, (_at(9, 0), _at(10, 0)))  # an hour of silence is idle
+    assert "idle" in home_views.lane_cells(long_gap, _at(9, 0), _at(11, 0), 12)
+
+
+def test_today_panel_draws_lanes_on_an_hour_axis_and_opens_sessions():
+    a = home_views.Lane(
+        _session("a", "2026-06-20 09:00:00", 4.0, "fix login"),
+        tuple(_at(9, m) for m in range(0, 40, 2)),
+        (_at(9, 0),),
+    )
+    b = home_views.Lane(
+        _session("b", "2026-06-20 13:00:00", 1.0, "parser"),
+        (_at(13, 0), _at(14, 55)),
+        (_at(13, 0), _at(14, 55)),
+        live=True,
+    )
+    layout = home_views.home_layout(_cockpit(lanes=(b, a)), 120, keys={"select": "Enter"})
+    text = "\n".join(layout.lines)
+    assert "[3] TODAY" in text and "PROJECTS" not in text
+    axis = next(line for line in layout.lines if " 09 " in line)
+    assert axis.rstrip(" ┃").endswith("now")
+    lane_a = next(line for line in layout.lines if "fix login" in line)
+    lane_b = next(line for line in layout.lines if "parser" in line)
+    assert layout.lines.index(lane_a) < layout.lines.index(lane_b)  # earliest start first
+    assert "▲━" in lane_a and "●" in lane_b and "▲" in lane_b
+    opens = [i for i in layout.items if i.panel == 3]
+    assert [i.key for i in opens] == ["a", "b"] and all(i.length < 30 for i in opens)
+    reading = home_views.home_layout(_cockpit(lanes=None), 120)
+    assert "reading today's sessions…" in "\n".join(reading.lines)
+    many = tuple(
+        home_views.Lane(_session(f"s{i}", "2026-06-20 09:00:00"), (_at(9, i),)) for i in range(9)
+    )
+    crowded = "\n".join(home_views.home_layout(_cockpit(lanes=many), 120).lines)
+    assert "+3 more today" in crowded
+
+
+def test_running_rows_draw_context_as_a_sawtooth_of_recent_turns():
+    s = _session("run", "2026-06-20 14:55:00", 4.0, "fix login")
+    live = home_views.LiveSession(s, 0.3, history=(0.25, 0.55, 0.9, 0.1, 0.35))
+    text = "\n".join(home_views.home_layout(_cockpit(live=(live,)), 120).lines)
+    assert "▂▅█▁▃" in text and "30%" in text  # grew, compacted, growing again
+    assert home_views.fill_spark((1.0, 0.0), 4) == "  █▁"
+    assert home_views.fill_spark((0.17, 0.17, 0.18), 3) == "▁▁▂"  # flat stays flat
+
+
+def test_today_lanes_fill_on_idle_ticks_after_the_model_scan_and_survive_reloads():
+    today = date.today().isoformat()
+    reads = []
+
+    class _Turns:
+        def supports_turns(self, _sid):
+            return True
+
+        def message_timeline(self, sid):
+            reads.append(sid)
+            return [
+                {"time": f"{today} 00:00:10", "prompt_id": "p1"},
+                {"time": f"{today} 00:00:50", "prompt_id": "p1"},
+            ]
+
+    rows = [workflow("t", f"{today} 00:00:00", ended_at=f"{today} 00:00:50")]
+    app = app_with(rows)
+    app.args = ot.parse_args(["--no-state"])
+    app.args.codex_dir = ""
+    for name in ("supports_turns", "message_timeline"):
+        setattr(app.store, name, getattr(_Turns(), name))
+    app.open_home()
+    app._models_loaded = False
+    app._home_tick()
+    assert reads == [] and app.home_cockpit().lanes is None  # nothing before the scan
+    app._models_loaded = True
+    app._home_tick()
+    (lane,) = app.home_cockpit().lanes
+    assert lane.session.id == "t" and len(lane.times) == 2 and len(lane.prompts) == 1
+    app._turns_by_session.clear()  # what a reload does
+    app._home_tick()
+    assert reads == ["t"]  # unchanged since: not read again
+
+
+def test_plan_meters_draw_a_line_over_a_dim_track_and_show_any_use():
+    g = home_views.HEAVY_GLYPHS
+    assert home_views.track_meter(0.5, 4, g) == ("━━──", 2)
+    assert home_views.track_meter(0.02, 4, g) == ("╸───", 1)  # 2% still shows a tick
+    assert home_views.track_meter(0.0, 4, g) == ("────", 0)
+    assert home_views.track_meter(2.0, 4, home_views.ASCII_GLYPHS) == ("====", 4)
+    layout = home_views.home_layout(_cockpit(plans=_demo_plans()), 140)
+    line = next(i for i, text in enumerate(layout.lines) if "PLANS" not in text and "─" in text)
+    roles = {sp.role for sp in layout.spans if sp.line == line and sp.column > 100}
+    assert {"bar", "dim"} <= roles or {"warn", "dim"} <= roles
 
 
 class _FrameScreen(FakeScreen):
@@ -172,6 +291,33 @@ class _CellScreen(_FrameScreen):
             if display_width(ch) == 2:
                 self.cells[(y, x + 1)] = ""
             x += display_width(ch)
+
+
+class _AttrScreen(_FrameScreen):
+    def addstr(self, y, x, text, attr=0):
+        super().addstr(y, x, text, attr)
+        for i in range(len(text)):
+            self.attrs[(y, x + i)] = attr
+
+
+def test_a_selected_bar_row_keeps_its_bar_out_of_reverse_video():
+    import curses
+
+    app = _home_app()
+    layout = app.home_layout(130, 40)
+    app.home_index = next(i for i, it in enumerate(layout.items) if it.kind == "model")
+    screen = _AttrScreen(40, 130)
+    screen.attrs = {}
+    with patch("curses.color_pair", return_value=0), patch("curses.curs_set"), patch(
+        "opentab.sources.source_cycle", return_value=["claude"]
+    ):
+        app.renderer.draw(screen)
+    lines = screen_text(screen).splitlines()
+    row = next(y for y, line in enumerate(lines) if "opus" in line and "█" in line)
+    bar = [x for x, ch in enumerate(lines[row]) if ch == "█"]
+    assert all(not screen.attrs[(row, x)] & curses.A_REVERSE for x in bar)
+    label = lines[row].index("opus")
+    assert screen.attrs[(row, label)] & curses.A_REVERSE  # the label still wears it
 
 
 def test_wide_titles_paint_in_cells_without_breaking_the_frame():
@@ -460,17 +606,17 @@ def test_layout_numbers_the_panels_and_hints_every_cell():
     text = "\n".join(layout.lines)
     for n, name in enumerate(home_views.PANELS, 1):
         assert f"[{n}] {name}" in text
-    assert {item.panel for item in layout.items} >= {1, 2, 3, 4, 5}
+    assert {item.panel for item in layout.items} >= {1, 2, 4, 5}  # TODAY waits for lanes
     assert all(item.hint.startswith("Enter") for item in layout.items)
     day = next(item for item in layout.items if item.kind == "chartday")
-    assert day.panel == 3 and day.key == TODAY.isoformat() and "h/l walk the days" in day.hint
+    assert day.panel == 4 and day.key == TODAY.isoformat() and "h/l walk the days" in day.hint
 
 
 def test_panel_keys_jump_and_h_l_walk_the_chart_days():
     app = _home_app()
     _draw(app)
-    app.handle_key(None, ord("3"))
-    assert app.home_selected().panel == 3 and app.home_selected().kind == "chartday"
+    app.handle_key(None, ord("4"))
+    assert app.home_selected().panel == 4 and app.home_selected().kind == "chartday"
     app.handle_key(None, ord("h"))
     app.handle_key(None, ord("h"))
     assert app.home_selected().key == (date.today() - timedelta(days=2)).isoformat()

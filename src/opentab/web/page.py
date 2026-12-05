@@ -344,6 +344,19 @@ tr.nested td{padding-left:46px}
 #home[hidden]{display:none}
 .hm-panel{width:100%;max-width:1280px}
 .hm-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
+.hm-grid > [data-panel="6"]{grid-column:1/-1}
+.hm-today{margin-top:12px}
+.hm-lane .hm-name{width:220px;flex:none}
+.hm-track{position:relative;flex:1;height:14px;min-width:120px}
+.hm-track .w{position:absolute;top:5px;height:4px;min-width:2px;background:var(--accent);border-radius:2px}
+.hm-track .i{position:absolute;top:7px;height:1px;background:var(--ink2);opacity:.5}
+.hm-track .p{position:absolute;top:0;font-size:9px;line-height:14px;color:var(--ink);transform:translateX(-50%)}
+.hm-track .l{position:absolute;right:-3px;top:3px;width:8px;height:8px;border-radius:50%;background:var(--accent)}
+.hm-lane-axis{display:flex;gap:12px;padding:0 6px;font-size:11px;color:var(--ink2)}
+.hm-lane-axis .hm-track span{position:absolute;transform:translateX(-50%)}
+.hm-lane-axis .hm-track span.now{right:0;transform:none}
+.hm-spark{color:var(--accent);letter-spacing:-1px}
+.hm-spark.hot{color:var(--bad, #e5534b)}
 .hm-top{display:grid;grid-template-columns:1fr 340px;gap:12px}
 .hm-top.solo{grid-template-columns:1fr}
 @media (max-width:900px){.hm-top{grid-template-columns:1fr}}
@@ -4350,11 +4363,11 @@ function renderTrends() {
 // --- Home: the cockpit over dashboard tiles (mirrors tui/views/home.py) ---------
 // Cost-mode figures are computed here from the payload, so `$` re-prices them in
 // place; live context, plan meters and retention come precomputed in DATA.home.
-const HOME_DATA = DATA.home || { live: {}, plans: [], retention: [] };
+const HOME_DATA = Object.assign({ live: {}, plans: [], retention: [], lanes: [] }, DATA.home || {});
 const HOME = { open: false, index: 0, day: 29, retHash: null };
 const H_WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-const H_PANELS = ['NOW', 'PLANS', 'LAST 30 DAYS', 'MODELS', 'PROJECTS', 'WORTH A LOOK'];
-const H_LIMITS = { liveMinutes: 20, sessionRatio: 3, sessionMinCost: 1, baselineMin: 0.25, minHistory: 5,
+const H_PANELS = ['NOW', 'PLANS', 'TODAY', 'LAST 30 DAYS', 'MODELS', 'WORTH A LOOK'];
+const H_LIMITS = { laneLimit: 6, laneGap: 1800, laneDormant: 7200, laneMinSpan: 3600, liveMinutes: 20, sessionRatio: 3, sessionMinCost: 1, baselineMin: 0.25, minHistory: 5,
   ratioCap: 20, dayRatio: 2.5, shareJump: 0.25, modelMinCost: 1, paceRatio: 1.3 };
 const isoDay = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 const homeWeekday = iso => H_WEEKDAYS[(new Date(iso + 'T12:00:00').getDay() + 6) % 7];
@@ -4488,8 +4501,6 @@ function homeDigest(ws, now) {
     cacheHit: cacheToday.hit,
     est, cash,
     models: homeModelSplit(ws, est),
-    projects: [...groupBy(ws, w => w.project)].map(([p, g]) => [p, g.reduce((a, w) => a + costOf(w), 0)])
-      .filter(r => r[1] > 0).sort((a, b) => b[1] - a[1]),
     outliers: alerts.concat(homeOutliers(ws, costOf, daily, today, homeModelSplit(recent, est), homeModelSplit(earlier, est), cash)),
   });
 }
@@ -4506,6 +4517,25 @@ function homeActivity(w, now) {
   const secs = (now.getTime() - t) / 1000;
   if (secs <= 90) return h('span', { class: 'hm-sel' }, 'working');
   return h('span', { class: 'hm-dim' }, 'idle ' + relAge((w.last || w.date || '').replace(' ', 'T'), now).replace(' ago', ''));
+}
+// Context fill per recent turn as a sparkline from its own low to high (fill_spark).
+function homeSpark(values, cells) {
+  const recent = values.slice(-cells);
+  if (!recent.length) return '';
+  const low = Math.min(...recent), span = Math.max(Math.max(...recent) - low, 0.05);
+  return recent.map(v => '▁▂▃▄▅▆▇█'[Math.max(0, Math.min(7, Math.floor((v - low) / span * 8 - 1e-9)))]).join('');
+}
+// One TODAY lane as seconds: work bursts, waits and your messages (lane_cells' rules).
+function homeLaneSegs(t, p, live, end) {
+  const prompts = new Set(p), work = [], idle = [];
+  for (let k = 1; k < t.length; k++) {
+    const a = t[k - 1], b = t[k];
+    if (!prompts.has(b) && b - a <= H_LIMITS.laneGap) work.push([a, b]);
+    else if (b - a <= H_LIMITS.laneDormant) idle.push([a, b]);
+  }
+  for (const x of t) work.push([x, x]);
+  if (live && t.length) idle.push([t[t.length - 1], end]);
+  return { work, idle, prompts: p.slice() };
 }
 function homeMeter(frac, cls) {
   return h('span', { class: 'hm-meter' + (cls ? ' ' + cls : '') }, h('i', { style: 'width:' + Math.max(0, Math.min(100, frac * 100)) + '%' }));
@@ -4563,7 +4593,10 @@ function renderHome() {
         h('span', { class: 'hm-dim' }, (lv.model || '').split('/').pop()),
         h('span', { class: 'hm-dim' }, lv.turns ? lv.turns + ' turns' : ''),
         h('span', { class: 'hm-num' }, cash(costOf(w))),
-        h('span', { class: 'hm-ctx' }, 'ctx ', ctx == null ? '—' : [homeMeter(ctx, ctx >= 0.8 ? 'hot' : ''), ' ' + Math.round(ctx * 100) + '% ' + (lv.trend || '')]),
+        h('span', { class: 'hm-ctx' }, 'ctx ', ctx == null ? '—' : [
+          (lv.history || []).length ? h('span', { class: 'hm-spark' + (ctx >= 0.8 ? ' hot' : '') }, homeSpark(lv.history, 14))
+            : homeMeter(ctx, ctx >= 0.8 ? 'hot' : ''),
+          ' ' + Math.round(ctx * 100) + '% ' + (lv.trend || '')]),
         h('span', { class: 'hm-dim' }, lv.turnsLeft === 0 ? 'full now' : lv.turnsLeft != null ? 'full ~' + lv.turnsLeft + 't' : ''),
         homeActivity(w, now)));
     }
@@ -4572,7 +4605,54 @@ function renderHome() {
       h('span', { class: 'hm-dim' }, 'Nothing running · last:'), h('span', { class: 'hm-title' }, d.last.title),
       h('span', { class: 'hm-num' }, cash(costOf(d.last))), h('span', { class: 'hm-dim' }, relAge((d.last.last || d.last.date || '').replace(' ', 'T'), now))));
   }
-  // [2] LAST 30 DAYS
+  // [3] TODAY: one lane per session on a time axis, earliest start on top.
+  const byId = new Map(W.map(w => [w.id, w]));
+  const parseLocal = s => { const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(s || ''); return m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime() / 1000 : NaN; };
+  const endSec = now.getTime() / 1000, midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() / 1000;
+  const lanesAll = HOME_DATA.lanes.map(l => {
+    const base = parseLocal(l.base), w = byId.get(l.id);
+    return w && !isNaN(base) ? { w, t: l.t.map(x => base + x), p: l.p.map(x => base + x) } : null;
+  }).filter(l => l && l.t.length && l.t[l.t.length - 1] >= midnight);
+  const shownLanes = lanesAll.slice().sort((a, b) => b.t[b.t.length - 1] - a.t[a.t.length - 1]).slice(0, H_LIMITS.laneLimit)
+    .sort((a, b) => a.t[0] - b.t[0]);
+  const todayRows = [];
+  if (!shownLanes.length) todayRows.push(h('div', { class: 'hm-dim' }, 'No sessions today.'));
+  else {
+    let first = Math.min(...shownLanes.flatMap(l => l.t.filter(x => x >= midnight)));
+    const start = Math.max(midnight, Math.min(first, endSec - H_LIMITS.laneMinSpan)), spanSec = Math.max(1, endSec - start);
+    const pct = x => Math.max(0, Math.min(100, (x - start) / spanSec * 100));
+    const every = [1, 2, 3, 4, 6, 12].find(n => spanSec / 3600 / n <= 12) || 24;
+    const ticks = [];
+    const tick0 = new Date(start * 1000); tick0.setMinutes(0, 0, 0);
+    for (let t = tick0; t.getTime() / 1000 < endSec; t = new Date(t.getTime() + 3600000)) {
+      // Whole hours where they fall, clear of the start label and of "now" at the right.
+      if (t.getTime() / 1000 >= start && pct(t.getTime() / 1000) <= 92 && t.getHours() % every === 0)
+        ticks.push(h('span', { style: 'left:' + pct(t.getTime() / 1000) + '%' }, String(t.getHours()).padStart(2, '0')));
+    }
+    if (!ticks.some(t => parseFloat(t.style.left) < 8)) {
+      const s0 = new Date(start * 1000);
+      ticks.unshift(h('span', { style: 'left:0;transform:none' }, String(s0.getHours()).padStart(2, '0') + ':' + String(s0.getMinutes()).padStart(2, '0')));
+    }
+    todayRows.push(h('div', { class: 'hm-lane-axis' }, h('span', { class: 'hm-name', style: 'width:220px;flex:none' }),
+      h('span', { class: 'hm-track' }, ...ticks, h('span', { class: 'now' }, 'now')), h('span', { class: 'hm-num' })));
+    const cut = new Date(now.getTime() - H_LIMITS.liveMinutes * 60000), cutStr = isoDay(cut) + ' ' + cut.toTimeString().slice(0, 8);
+    for (const l of shownLanes) {
+      const w = l.w, live = (w.last || w.date || '') >= cutStr;
+      const segs = homeLaneSegs(l.t, l.p, live, endSec);
+      const bar = (cls, a, b) => h('i', { class: cls, style: 'left:' + pct(a) + '%;width:' + Math.max(0, pct(b) - pct(a)) + '%' });
+      const track = h('span', { class: 'hm-track' },
+        ...segs.idle.filter(([, b]) => b >= start).map(([a, b]) => bar('i', a, b)),
+        ...segs.work.filter(([, b]) => b >= start).map(([a, b]) => bar('w', a, b)),
+        ...segs.prompts.filter(x => x >= start).map(x => h('b', { class: 'p', style: 'left:' + pct(x) + '%' }, '▲')),
+        live ? h('i', { class: 'l' }) : null);
+      todayRows.push(cell(3, 'session', w.id, 'Enter opens the session · ' + w.title,
+        h('span', { class: 'hm-name' }, w.title), track, h('span', { class: 'hm-num' }, cash(costOf(w)))));
+      todayRows[todayRows.length - 1].classList.add('hm-lane');
+    }
+    if (lanesAll.length > shownLanes.length)
+      todayRows.push(h('div', { class: 'hm-dim' }, '+' + (lanesAll.length - shownLanes.length) + ' more today'));
+  }
+  // [4] LAST 30 DAYS
   const peak = Math.max(0, ...d.spark);
   HOME.day = Math.max(0, Math.min(29, HOME.day));
   const bars = h('div', { class: 'hm-bars' }, d.spark.map((v, i) => {
@@ -4585,13 +4665,13 @@ function renderHome() {
   if (d.usualDay && peak > 0) bars.appendChild(h('u', { style: 'bottom:' + Math.min(100, d.usualDay / peak * 100) + '%' }));
   const dayIso = addDays(d.today_, HOME.day - 29), dayVal = d.spark[HOME.day];
   const chartRows = [bars, h('div', { class: 'hm-axis' }, h('span', null, addDays(d.today_, -29).slice(5)), h('span', null, 'today')),
-    cell(3, 'day', dayIso, 'Enter opens ' + dayIso + ' in the explorer · h/l walk the days',
+    cell(4, 'day', dayIso, 'Enter opens ' + dayIso + ' in the explorer · h/l walk the days',
       h('span', { class: 'hm-sel' }, homeWeekday(dayIso) + ' ' + dayIso.slice(5)), h('span', { class: 'hm-num' }, cash(dayVal)),
       h('span', { class: 'hm-dim' }, d.usualDay ? homeVersus(dayVal, d.usualDay) : '')),
-    cell(3, 'trends', 'Weekly', 'Enter opens Trends · Weekly', h('span', null, 'week'), h('span', { class: 'hm-num' }, cash(d.week)), h('span', { class: 'hm-dim' }, homeVersus(d.week, d.usualWeek))),
-    cell(3, 'trends', 'Daily', 'Enter opens Trends · Daily', h('span', null, 'month'), h('span', { class: 'hm-num' }, cash(d.month)), h('span', { class: 'hm-dim' }, homeVersus(d.month, d.usualMonth)))];
-  if (d.pace != null) chartRows.push(cell(3, 'trends', 'Monthly', 'Enter opens Trends · Monthly', h('span', null, 'pace'), h('span', { class: 'hm-num' }, cash(d.pace)), h('span', { class: 'hm-dim' }, 'this month at today\'s rate')));
-  // [3] MODELS / [4] PROJECTS
+    cell(4, 'trends', 'Weekly', 'Enter opens Trends · Weekly', h('span', null, 'week'), h('span', { class: 'hm-num' }, cash(d.week)), h('span', { class: 'hm-dim' }, homeVersus(d.week, d.usualWeek))),
+    cell(4, 'trends', 'Daily', 'Enter opens Trends · Daily', h('span', null, 'month'), h('span', { class: 'hm-num' }, cash(d.month)), h('span', { class: 'hm-dim' }, homeVersus(d.month, d.usualMonth)))];
+  if (d.pace != null) chartRows.push(cell(4, 'trends', 'Monthly', 'Enter opens Trends · Monthly', h('span', null, 'pace'), h('span', { class: 'hm-num' }, cash(d.pace)), h('span', { class: 'hm-dim' }, 'this month at today\'s rate')));
+  // [5] MODELS
   const split = (panel, kind, rows, label, hint) => {
     const total = rows.reduce((a, r) => a + r[1], 0), top = rows.length ? rows[0][1] : 0;
     if (!rows.length) return [h('div', { class: 'hm-dim' }, 'Nothing priced yet.')];
@@ -4599,7 +4679,7 @@ function renderHome() {
       h('span', { class: 'hm-name' }, label(key)), homeMeter(c / top), h('span', { class: 'hm-dim' }, Math.round(c / total * 100) + '%'),
       h('span', { class: 'hm-num' }, cash(c))));
   };
-  // [5] WORTH A LOOK
+  // [6] WORTH A LOOK
   const look = d.outliers.length ? d.outliers.slice(0, 6).map(o => cell(6, o.kind, o.key,
     { session: 'Enter opens the session', day: 'Enter opens that day in the explorer', model: 'Enter opens Trends · Models',
       trends: 'Enter opens Trends · ' + o.key, note: 'Enter explains how to fix it' }[o.kind] || '',
@@ -4622,10 +4702,10 @@ function renderHome() {
                  h('span', { class: 'hm-dim' }, reset)])),
         p.runs_out ? h('div', { class: 'hm-plan' }, h('span', { class: 'hm-alert' }, 'runs out ' + p.runs_out)) : null,
       ])) : null),
+    h('div', { class: 'hm-today' }, tile(3, 'TODAY', ...todayRows)),
     h('div', { class: 'hm-grid' },
-      tile(3, 'LAST 30 DAYS' + (peak > 0 ? ' · peak ' + cash(peak) : ''), ...chartRows),
-      tile(4, 'MODELS · ' + rangeLabel(), ...split(4, 'model', d.models, k => k.split('/').pop(), 'Enter opens Trends · Models')),
-      tile(5, 'PROJECTS · ' + rangeLabel(), ...split(5, 'project', d.projects, k => projName(k), 'Enter opens Trends · Projects')),
+      tile(4, 'LAST 30 DAYS' + (peak > 0 ? ' · peak ' + cash(peak) : ''), ...chartRows),
+      tile(5, 'MODELS · ' + rangeLabel(), ...split(5, 'model', d.models, k => k.split('/').pop(), 'Enter opens Trends · Models')),
       tile(6, 'WORTH A LOOK', ...look)),
     h('div', { id: 'home-hint', class: 'hm-hint' }));
   panel.addEventListener('click', e => e.stopPropagation());
@@ -4664,7 +4744,7 @@ function homeKey(e) {
   else if (e.key === 'k' || e.key === 'ArrowUp') { HOME.index--; paintHomeCursor(); }
   else if (e.key === 'h' || e.key === 'ArrowLeft' || e.key === 'l' || e.key === 'ArrowRight') {
     const step = (e.key === 'h' || e.key === 'ArrowLeft') ? -1 : 1;
-    if (cur && cur.panel === 3 && cur.kind === 'day' && HOME.day + step >= 0 && HOME.day + step <= 29) { HOME.day += step; renderHome(); }
+    if (cur && cur.panel === 4 && cur.kind === 'day' && HOME.day + step >= 0 && HOME.day + step <= 29) { HOME.day += step; renderHome(); }
     else homeHop(step > 0);
   } else if (/^[1-6]$/.test(e.key)) {
     const i = cells.findIndex(c => c.panel === +e.key);
