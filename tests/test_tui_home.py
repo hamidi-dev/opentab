@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import opentab as ot
-from opentab.presentation.formatting import display_width
+from opentab.presentation.formatting import display_width, money
 from opentab.tui.views import home as home_views
 
 from tests._support import FakeScreen, _model_row, app_with, fleet_app, screen_text, workflow
@@ -1690,13 +1690,13 @@ def test_opt_in_panels_draw_their_heat_grids_tables_and_destinations():
     text = "\n".join(layout.lines)
     for title in (
         "CALENDAR · 39 weeks",
-        "AVERAGES · last 30 days",
+        "AVERAGES · 30 days",
         "HARNESSES",
         "TOKENS",
         "RHYTHM · 12 weeks",
     ):
         assert title in text, title
-    assert "cache hit         90%" in text and "median session" in text
+    assert "cache hit         90%" in text and "typical session" in text
     assert any(sp.role.startswith("heat") for sp in layout.spans)
     targets = {(it.kind, it.key) for it in layout.items}
     assert {
@@ -1870,3 +1870,34 @@ def test_resizing_past_a_panels_limit_says_so_plainly():
     app.home_widget_menu_index = [s.key for s in app.home_widget_draft].index("rhythm")
     app.handle_key(None, ord("<"))  # Rhythm is already at its narrowest, a half
     assert "Rhythm can't get any narrower" in app.notice
+
+
+def test_averages_card_leads_with_spend_per_active_day_over_its_days():
+    c = _opt_in_cockpit()
+    a = c.averages
+    thirds = [
+        ("averages", "1/3"),
+        ("harnesses", "1/3"),
+        ("tokens", "1/3"),
+    ]  # alone, it fills the row
+    narrow = home_views.home_layout(c, 130, widgets=thirds).lines
+    wide = home_views.home_layout(c, 130, widgets=[("averages", "full")]).lines
+    text = "\n".join(narrow)
+    assert f"{money(a.spend / a.active_days)} per active day" in text
+    assert f"{a.active_days}/{a.days} days" in text and any(ch in text for ch in home_views.SPARK)
+    # Two columns of figures in a third, all four on one row at full width.
+    assert any(
+        "sessions/day" in line and "worked/day" in line and "typical" not in line for line in narrow
+    )
+    assert any("sessions/day" in line and "mean session" in line for line in wide)
+
+
+def test_averages_fits_a_third_and_shortens_its_labels_when_tight():
+    thirds = [("averages", "1/3"), ("harnesses", "1/3"), ("models", "1/3")]
+    rows = home_views.pack_rows(thirds, 114)  # a third is 38 columns here
+    assert [k for k, _w in rows[0]] == ["averages", "harnesses", "models"]
+    ctx = home_views._Ctx({}, "Enter", "", money, home_views.HEAVY_GLYPHS, 4, 4)
+    tile = home_views._averages_tile(_opt_in_cockpit(), 30, ctx)
+    text = "\n".join(tile.rows)
+    assert "typical" in text and "typical session" not in text and "per active day" in text
+    assert all(display_width(row) <= tile.inner for row in tile.rows)

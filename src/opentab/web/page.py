@@ -382,6 +382,18 @@ body.on-home #app,body.on-home #foot{display:none}
 .hm-heat span{white-space:nowrap;line-height:11px;overflow:visible}
 .hm-heat i{display:block;border-radius:2px}
 .hm-label{flex:none;width:118px;overflow:hidden;text-overflow:ellipsis}
+.hm-avg-head{align-items:baseline}
+.hm-avg-big{font-size:24px;font-weight:700;color:var(--accent);font-variant-numeric:tabular-nums}
+.hm-avg-days{display:flex;align-items:flex-end;gap:10px;padding:4px 6px 10px;font-size:11.5px}
+.hm-avg-spark{display:flex;align-items:flex-end;gap:2px;height:30px;flex:1;min-width:0}
+.hm-avg-spark i{flex:1;min-width:2px;background:var(--accent);border-radius:1px;opacity:.85}
+.hm-avg-spark i.idle{height:2px;background:var(--ink2);opacity:.35}
+.hm-avg-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px 16px;width:100%;white-space:normal}
+.hm-avg-grid.wide{grid-template-columns:repeat(4,1fr)}
+.hm-avg-grid div{display:flex;flex-direction:column;gap:2px}
+.hm-avg-grid span{font-size:11px}
+.hm-avg-grid b{font-size:16px;font-variant-numeric:tabular-nums;color:var(--ink)}
+.hm-avg-note{padding:6px 6px 0;font-size:11.5px}
 .hm-cols .hm-num{min-width:0;flex:1 1 0}
 .hm-heat i[data-day]{cursor:pointer}
 .hm-machine .hm-dim{flex:none}
@@ -4908,15 +4920,34 @@ function renderHome() {
       line('cache hit', t => homeShare(t.cacheRead, t.total)), line('cache write', t => homeShare(t.cacheWrite, t.total)),
       line('uncached', t => homeShare(t.uncached, t.total)), line('total input', t => hTok(t.total) || '0'), line('output', t => hTok(t.output) || '0')];
   };
+  // A stat card (TUI: _averages_tile): the headline over a 30-day spend sparkline,
+  // then the figures as label-over-value pairs.
   const averageRows = () => {
     const a = homeAverages(W, costOf, d.today_), hint = 'Enter opens Trends · Summary';
     if (!a.sessions) return [h('div', { class: 'hm-dim' }, 'No sessions in the last ' + a.days + ' days.')];
-    const line = (name, value, detail) => cell(P.averages, 'trends', 'Summary', hint, h('span', { class: 'hm-label hm-dim' }, name),
-      h('span', { class: 'hm-num' }, value), h('span', { class: 'hm-title hm-dim' }, detail || ''));
-    return [line('per active day', cash(a.spend / a.active), a.active + ' of ' + a.days + ' days'), line('per day', cash(a.spend / a.days)),
-      line('median session', cash(a.median || 0)), line('mean session', cash(a.spend / a.sessions)),
-      line('sessions', (a.sessions / a.active).toFixed(1), 'per active day'),
-      a.worked != null ? line('worked', hDur(a.worked / a.active), 'per active day') : null];
+    const days = d.spark.slice(-a.days), peak = Math.max(0, ...days);
+    const spark = h('div', { class: 'hm-avg-spark' }, days.map((v, i) => {
+      const bar = h('i', { class: v > 0 ? null : 'idle', style: v > 0 ? 'height:' + Math.max(8, v / peak * 100) + '%' : null });
+      bindTip(bar, homeWeekday(addDays(d.today_, i - days.length + 1)) + ' ' + addDays(d.today_, i - days.length + 1) + '\n' + cash(v));
+      return bar;
+    }));
+    const mean = a.spend / a.sessions, typical = a.median || 0;
+    const figures = [['sessions/day', (a.sessions / a.active).toFixed(1)],
+      a.worked != null ? ['worked/day', hDur(a.worked / a.active)] : ['per day', cash(a.spend / a.days)],
+      ['typical session', cash(typical)], ['mean session', cash(mean)]];
+    const head = cell(P.averages, 'trends', 'Summary', hint,
+      h('span', { class: 'hm-avg-big' }, cash(a.spend / a.active)),
+      h('span', { class: 'hm-dim' }, 'per active day' + (a.active < a.days ? ' · ' + cash(a.spend / a.days) + ' per day' : '')));
+    head.classList.add('hm-avg-head');
+    // Two by two in a narrow tile, one row of four in a wide one (TUI: cols).
+    const size = (shown.find(([k]) => k === 'averages') || [])[1];
+    const wide = Z === 'averages' || size === 'full' || size === '2/3';
+    const grid = cell(P.averages, 'trends', 'Summary', hint, h('div', { class: 'hm-avg-grid' + (wide ? ' wide' : '') },
+      figures.map(([label, value]) => h('div', null, h('span', { class: 'hm-dim' }, label), h('b', null, value)))));
+    return [head,
+      h('div', { class: 'hm-avg-days' }, spark, h('span', { class: 'hm-dim' }, a.active + '/' + a.days + ' days')),
+      grid,
+      typical > 0 && mean >= 2 * typical ? h('div', { class: 'hm-dim hm-avg-note' }, 'mean is ' + Math.round(mean / typical) + '× typical: a few big sessions') : null];
   };
   const rhythmRows = () => {
     const grid = homeRhythm(W, costOf, d.today_);
@@ -4965,7 +4996,7 @@ function renderHome() {
     calendar: () => tile(P.calendar, 'CALENDAR · ' + H_FIXED.calendarWeeks + ' weeks' + (calTotal > 0 ? ' · ' + cash(calTotal) : ''), ...calendarRows),
     harnesses: () => tile(P.harnesses, 'HARNESSES · ' + rangeLabel(), ...harnessRows()),
     tokens: () => tile(P.tokens, 'TOKENS', ...(Object.keys(DATA.models || {}).length || !W.length ? tokenRows() : [h('div', { class: 'hm-dim' }, 'No token detail.')])),
-    averages: () => tile(P.averages, 'AVERAGES · last ' + H_FIXED.averageDays + ' days', ...averageRows()),
+    averages: () => tile(P.averages, 'AVERAGES · ' + H_FIXED.averageDays + ' days', ...averageRows()),
     rhythm: () => tile(P.rhythm, 'RHYTHM · ' + (H_FIXED.rhythmDays / 7) + ' weeks', ...rhythmRows()),
   };
   const panel = h('div', { class: 'hm-panel' + (Z ? ' hm-zoom' : '') },
