@@ -3,8 +3,9 @@
 [1] NOW is the cockpit: sessions running now (model, turns, cost, context fill and
 how soon it fills), subscription plan meters when a plans report is available, and
 today's spend against a usual day with burn and cache hit rate. Below it the
-dashboard: [2] the last 30 days as a bar chart with a day cursor, [3] models,
-[4] projects and [5] what is worth a look. Every selectable cell names a destination
+dashboard: the last 30 days as a bar chart with a day cursor, models, projects and
+what is worth a look; opt-in panels add a year's calendar, harnesses, the input-side
+token mix, 30-day averages and the weekly rhythm of spend. Every selectable cell names a destination
 (`HomeItem.kind` / `key`) that App resolves into an existing view, plus a one-line
 hint saying what Enter does there.
 
@@ -21,7 +22,16 @@ from datetime import date, datetime, timedelta, timezone
 from statistics import median
 from typing import NamedTuple
 
-from opentab.presentation.formatting import display_width, money, pad, short_path, shorten
+from opentab.presentation.formatting import (
+    display_width,
+    human_duration,
+    money,
+    pad,
+    short_path,
+    shorten,
+    token_label,
+)
+from opentab.presentation.heatmap import heat_level
 
 SPARK = "▁▂▃▄▅▆▇█"
 # Every cell a meter or chart bar can draw: the TUI keeps these out of reverse video.
@@ -29,6 +39,7 @@ METER_CELLS = frozenset(" ▏▎▍▌▋▊▉█━╸─=." + SPARK)
 # TODAY lanes: the agent at work, a wait inside the session, your message, running now.
 LANE_GLYPHS = {"work": "━", "idle": "─", "prompt": "▲", "live": "●"}
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 LIVE_MINUTES = 20
 WORKING_SECONDS = 90  # activity this recent means the agent is still at it
 PLAN_STALE_SECONDS = 30 * 60
@@ -63,16 +74,26 @@ CACHE_MIN_PROMPT = 200_000
 PACE_RATIO = 1.3
 RETENTION_SOON_DAYS = 7
 PLAN_WARN_PCT = 80.0
+# The opt-in panels look at fixed windows ending today, like the 30-day chart: Home is
+# about now, so they do not stretch or shrink with the explorer's date range.
+CALENDAR_WEEKS = 53
+AVERAGE_DAYS = 30
+RHYTHM_DAYS = 84
+HEAT_LEVELS = 4
 
 # "fill", "half" and "track" draw the plan gauges: a thin line over a dim track, so
 # stacked meters stay apart and an empty one still shows its scale.
 HEAVY_GLYPHS = {
     **{"tl": "┏", "tr": "┓", "bl": "┗", "br": "┛", "h": "━", "v": "┃"},
     **{"fill": "━", "half": "╸", "track": "─"},
+    # Empty, then HEAT_LEVELS cells. Colour carries the level: a full block or shade
+    # fills the line gap, so stacked rows merge into bars; a square keeps its cell.
+    "heat": "·■■■■",
 }
 ASCII_GLYPHS = {
     **{"tl": "+", "tr": "+", "bl": "+", "br": "+", "h": "-", "v": "|"},
     **{"fill": "=", "half": "=", "track": "."},
+    "heat": ".:+*#",
 }
 
 
@@ -104,6 +125,43 @@ WIDGETS = (
     Widget("projects", "PROJECTS", LISTS, "1/3", "Projects: spend by project", 38),
     Widget("look", "WORTH A LOOK", ("full", "2/3", "1/2"), "2/3", "Worth a look", 48),
     Widget("machines", "MACHINES", LISTS, "1/3", "Machines: local and cached fleet", 30, False),
+    Widget(
+        "calendar",
+        "CALENDAR",
+        ("full", "2/3"),
+        "full",
+        "Calendar: a year of daily spend",
+        62,
+        False,
+    ),
+    Widget("harnesses", "HARNESSES", LISTS, "1/3", "Harnesses: spend by harness", 38, False),
+    Widget(
+        "tokens",
+        "TOKENS",
+        ("full", "2/3", "1/2", "1/3"),
+        "1/3",
+        "Tokens: cache hit and token mix",
+        40,
+        False,
+    ),
+    Widget(
+        "averages",
+        "AVERAGES",
+        ("full", "2/3", "1/2", "1/3"),
+        "1/3",
+        "Averages: per day and session",
+        40,
+        False,
+    ),
+    Widget(
+        "rhythm",
+        "RHYTHM",
+        ("full", "2/3", "1/2"),
+        "1/2",
+        "Rhythm: spend by weekday and hour",
+        36,
+        False,
+    ),
 )
 WIDGET_BY_KEY = {w.key: w for w in WIDGETS}
 PINNED_WIDGET = "now"  # Home opens on its today line, so it always shows, first
@@ -303,6 +361,34 @@ class HomeMachine:
 
 
 @dataclass(frozen=True)
+class TokenWindow:
+    """Prompt-side tokens and output over a window ending today."""
+
+    label: str  # "today", "7 days", "30 days"
+    uncached: int = 0
+    cache_read: int = 0
+    cache_write: int = 0
+    output: int = 0
+
+    @property
+    def total_input(self) -> int:
+        return self.uncached + self.cache_read + self.cache_write
+
+
+@dataclass(frozen=True)
+class Averages:
+    """The last `days` days: spend per day and per session, sessions and worked time."""
+
+    days: int
+    active_days: int  # days a session started
+    sessions: int
+    spend: float
+    median_session: float | None
+    mean_session: float | None
+    worked_seconds: float | None  # None when no session in the window logs working time
+
+
+@dataclass(frozen=True)
 class Cockpit:
     now: datetime
     live: tuple[LiveSession, ...]
@@ -330,6 +416,13 @@ class Cockpit:
     scope: str = ""  # the one harness Home shows ("Grok Build"), "" when several
     lanes: tuple[Lane, ...] | None = None  # today's sessions; None while they are read
     machines: tuple[HomeMachine, ...] = ()
+    calendar: tuple[float, ...] = ()  # daily spend from a Monday CALENDAR_WEEKS back to today
+    calendar_back: int = 0  # the calendar cursor, in days before today
+    focus: str = ""  # the grid stepped into with Enter ("calendar", "chart"): arrows move it
+    harnesses: tuple[tuple[str, float], ...] = ()
+    tokens: tuple[TokenWindow, ...] | None = None  # None until the model scan ran
+    averages: Averages | None = None
+    rhythm: tuple[tuple[float, ...], ...] = ()  # spend by weekday (Mon first) × start hour
 
 
 @dataclass(frozen=True)
@@ -344,11 +437,21 @@ class HomeItem:
 
 
 @dataclass(frozen=True)
+class Pick:
+    """A clickable grid cell (a calendar day) that moves a cursor rather than an item."""
+
+    line: int
+    column: int
+    kind: str  # "calday"
+    value: int  # for "calday", days before today
+
+
+@dataclass(frozen=True)
 class Span:
     line: int
     column: int
     length: int
-    role: str  # "bar", "title", "dim", "alert", "warn", "sel", "pick"
+    role: str  # "bar", "title", "dim", "alert", "warn", "sel", "pick", "heat1".."heat4"
 
 
 @dataclass(frozen=True)
@@ -367,6 +470,7 @@ class HomeLayout:
     items: tuple[HomeItem, ...] = ()
     spans: tuple[Span, ...] = ()
     boxes: tuple[Box, ...] = ()
+    picks: tuple[Pick, ...] = ()
 
 
 # --- Digest ------------------------------------------------------------------
@@ -547,6 +651,69 @@ def spend_windows(daily: Mapping[str, float], today: date) -> dict:
             for i in range(CHART_DAYS - 1, -1, -1)
         ),
     }
+
+
+def calendar_days(daily: Mapping[str, float], today: date) -> tuple[float, ...]:
+    """Daily spend from the Monday CALENDAR_WEEKS - 1 weeks before this one to today."""
+    start = today - timedelta(days=today.weekday() + 7 * (CALENDAR_WEEKS - 1))
+    return tuple(
+        daily.get((start + timedelta(days=i)).isoformat(), 0.0)
+        for i in range((today - start).days + 1)
+    )
+
+
+def harness_spend(sessions: Sequence[HomeSession]) -> tuple[tuple[str, float], ...]:
+    totals: dict[str, float] = {}
+    for s in sessions:
+        name = s.source or "unknown"
+        totals[name] = totals.get(name, 0.0) + s.cost
+    return tuple(sorted(((n, c) for n, c in totals.items() if c > 0), key=lambda kv: -kv[1]))
+
+
+def token_windows(per_day: Mapping[str, Sequence[int]], today: date) -> tuple[TokenWindow, ...]:
+    """Today, 7 and 30 days from per-day (uncached, cache read, cache write, output)."""
+    out = []
+    for label, days in (("today", 1), ("7 days", 7), ("30 days", 30)):
+        sums = [0, 0, 0, 0]
+        for i in range(days):
+            row = per_day.get((today - timedelta(days=i)).isoformat())
+            if row:
+                sums = [a + int(b) for a, b in zip(sums, row)]
+        out.append(TokenWindow(label, *sums))
+    return tuple(out)
+
+
+def range_averages(
+    sessions: Sequence[HomeSession], today: date, days: int = AVERAGE_DAYS
+) -> Averages:
+    first = (today - timedelta(days=days - 1)).isoformat()
+    last = today.isoformat()
+    inside = [s for s in sessions if first <= _day(s.started) <= last]
+    costs = [s.cost for s in inside]
+    worked = [s.worked_seconds for s in inside if s.worked_seconds is not None]
+    return Averages(
+        days,
+        len({_day(s.started) for s in inside}),
+        len(inside),
+        sum(costs),
+        median(costs) if costs else None,
+        sum(costs) / len(costs) if costs else None,
+        sum(worked) if worked else None,
+    )
+
+
+def week_rhythm(
+    sessions: Sequence[HomeSession], today: date, days: int = RHYTHM_DAYS
+) -> tuple[tuple[float, ...], ...]:
+    """Spend by weekday and the hour a session started, over the last `days` days."""
+    grid = [[0.0] * 24 for _ in range(7)]
+    first = (today - timedelta(days=days - 1)).isoformat()
+    for s in sessions:
+        started = _parse(s.started)
+        if started is None or not first <= started.date().isoformat() <= today.isoformat():
+            continue
+        grid[started.weekday()][started.hour] += s.cost
+    return tuple(tuple(row) for row in grid)
 
 
 def month_pace(daily: Mapping[str, float], today: date) -> tuple[float | None, float]:
@@ -930,6 +1097,7 @@ class _Tile:
         self.rows: list[str] = []
         self.items: list[tuple[int, int, int, str, str, str]] = []
         self.spans: list[tuple[int, int, int, str]] = []
+        self.picks: list[tuple[int, int, str, int]] = []  # (row, column, kind, value)
 
     @property
     def title(self) -> str:
@@ -1106,9 +1274,12 @@ def _chart(
         detail += f"  {_versus(value, c.usual_day)}"
     walk = keys.get("days", "")
     open_key = keys.get("select", "")
-    hint = f"{open_key} opens {day.isoformat()} in the explorer"
-    if walk:
-        hint += f" · {walk} walk the days"
+    if c.focus == "chart":
+        # Stepped into the chart (Enter): left/right walk its days, as in the calendar.
+        hint = f"{walk + ' walk the days · ' if walk else ''}{open_key} opens {day.isoformat()}"
+        hint += f" · {keys.get('back', 'Esc')} leaves the chart"
+    else:
+        hint = f"{open_key} steps into the chart to pick a day"
     tile.add(detail, ("chartday", day.isoformat(), hint), spans=[(0, len(weekday) + 6, "sel")])
     tile.add(
         f"week  {cash(c.week):>10}  {_versus(c.week, c.usual_week)}",
@@ -1485,6 +1656,234 @@ def _machines_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
     return tile
 
 
+def _heat_cells(
+    values: Sequence[float | None], peak: float, pitch: int, glyphs: Mapping[str, str]
+) -> list[tuple[str, str]]:
+    """One heat glyph per value, `pitch` cells apart; None (a future day) stays blank."""
+    ramp = glyphs.get("heat", HEAVY_GLYPHS["heat"])
+    cells: list[tuple[str, str]] = []
+    for v in values:
+        if v is None:
+            cells.append((" ", ""))
+        else:
+            level = heat_level(v, peak, HEAT_LEVELS)
+            cells.append((ramp[level], f"heat{level}" if level else "dim"))
+        cells.extend([(" ", "")] * (pitch - 1))
+    return cells
+
+
+CALENDAR_PITCH = 2  # a gap between weeks: a glyph that fills its cell must not join a bar
+
+
+def _calendar_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
+    """A year of days; Enter steps into the grid, where the arrows move by week and day."""
+    tile = _Tile("CALENDAR", width)
+    values = list(c.calendar)
+    pitch = CALENDAR_PITCH
+    fit = (tile.inner - 4) // pitch  # every week keeps the gap after it: the cursor's "]"
+    weeks = max(1, min(CALENDAR_WEEKS, -(-len(values) // 7), fit))
+    today = c.now.date()
+    start = today - timedelta(days=today.weekday() + 7 * (weeks - 1))
+    skip = len(values) - ((today - start).days + 1)  # weeks that do not fit, oldest first
+    values = values[max(0, skip) :]
+    total = sum(values)
+    tile.heading = f"CALENDAR · {weeks} weeks" + (f" · {ctx.cash(total)}" if total > 0 else "")
+    peak = max(values, default=0.0)
+    # Month names over the column of the week they start in, where they fit.
+    months = [" "] * (weeks * pitch)
+    free = 0
+    for w in range(weeks):
+        first = start + timedelta(days=7 * w)
+        at = w * pitch
+        if w == 0 or first.month != (first - timedelta(days=7)).month:
+            name = MONTHS[first.month - 1]  # not %b: curses sets the locale
+            if at >= free and at + len(name) <= len(months):
+                months[at : at + len(name)] = name
+                free = at + len(name) + 1
+    tile.add("    " + "".join(months).rstrip(), spans=[(4, len(months), "dim")])
+    # The cursor: days before today, kept on the drawn weeks when the tile is narrow.
+    cursor = max(0, len(values) - 1 - max(0, c.calendar_back))
+    for day in range(7):
+        row = [values[w * 7 + day] if w * 7 + day < len(values) else None for w in range(weeks)]
+        cells = _heat_cells(row, peak, pitch, ctx.glyphs)
+        # The label, then a one-cell gutter that holds a cursor's "[" in the first week.
+        cells = [(" ", ""), *cells]
+        if cursor % 7 == day:
+            at = 1 + cursor // 7 * pitch
+            ch = cells[at][0]
+            # Brackets in the gaps beside the cell: a colour alone is lost on a small
+            # square. Stepped into the grid, bracket and cell take the pick colour;
+            # outside, dim brackets mark where Enter lands and the cell keeps its heat
+            # (the "sel" pair has a background and would draw the square hollow).
+            inside = c.focus == "calendar"
+            mark = "pick" if inside else "dim"
+            if inside:
+                cells[at] = (ch if ch.strip() else "·", "pick")
+            cells[at - 1] = ("[", mark)
+            if at + 1 < len(cells):
+                cells[at + 1] = ("]", mark)
+            else:
+                cells.append(("]", mark))
+        line = len(tile.rows)
+        tile.add(
+            WEEKDAYS[day] + "".join(ch for ch, _r in cells).rstrip(),
+            spans=[(0, 3, "dim"), *_runs(cells, 3)],
+        )
+        for w, v in enumerate(row):
+            if v is not None:
+                back = len(values) - 1 - (w * 7 + day)
+                tile.picks.append((line, 4 + w * pitch, "calday", back))
+    active = sum(1 for v in values if v > 0)
+    open_key = ctx.open_key
+    picked = start + timedelta(days=cursor)
+    label = f"▸ {WEEKDAYS[picked.weekday()]} {picked.isoformat()}"
+    if c.focus == "calendar":
+        moves = " · ".join(
+            f"{k} {what}"
+            for k, what in ((ctx.keys.get("days", ""), "weeks"), (ctx.keys.get("rows", ""), "days"))
+            if k
+        )
+        hint = f"{moves} · {open_key} opens {picked.isoformat()} · {ctx.keys.get('back', 'Esc')} leaves the grid"
+    else:
+        hint = f"{open_key} steps into the grid to pick a day"
+    tile.add(
+        f"{label}  {ctx.cash(values[cursor]) if values else ''}",
+        ("calday", picked.isoformat(), hint),
+        [(0, len(label), "sel")],
+    )
+    if total <= 0:
+        msg = "No spend in this window."
+        tile.add(
+            msg,
+            ("trends", "Calendar", f"{open_key} opens Trends · Calendar"),
+            [(0, len(msg), "dim")],
+        )
+        return tile
+    summary = f"{ctx.cash(total)} · {active} active days · {ctx.cash(total / max(1, active))} a day"
+    tile.add(summary, ("trends", "Calendar", f"{open_key} opens Trends · Calendar"))
+    best = max(range(len(values)), key=values.__getitem__)
+    day = start + timedelta(days=best)
+    text = f"busiest {WEEKDAYS[day.weekday()]} {day.isoformat()} · {ctx.cash(values[best])}"
+    tile.add(
+        text,
+        ("day", day.isoformat(), f"{open_key} opens that day in the explorer"),
+        [(0, 7, "dim")],
+    )
+    return tile
+
+
+def _harnesses_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
+    tile = _Tile("HARNESSES", width, f"HARNESSES · {c.range_label}")
+    if c.scope:
+        msg = f"Only {c.scope} in scope."
+        tile.add(msg, spans=[(0, len(msg), "dim")])
+        return tile
+    _bar_rows(
+        tile,
+        [(n, n, cost) for n, cost in c.harnesses],
+        "harness",
+        "No harness spend.",
+        f"{ctx.open_key} opens Trends · Harnesses",
+        limit=_split_limit(ctx),
+        cash=ctx.cash,
+        name_cap=ctx.name_cap,
+    )
+    return tile
+
+
+def _share(part: int, whole: int) -> str:
+    if whole <= 0:
+        return "—"
+    frac = part / whole
+    return "<1%" if 0 < frac < 0.005 else f"{frac:.0%}"
+
+
+def _tokens_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
+    tile = _Tile("TOKENS", width)
+    if c.tokens is None:
+        tile.add("loading…", spans=[(0, 8, "dim")])
+        return tile
+    label_w, col_w = 12, 9
+    windows = list(c.tokens)[: max(1, (tile.inner - label_w) // col_w)]
+    rows: list[tuple[str, Callable[[TokenWindow], str]]] = [
+        ("cache hit", lambda t: _share(t.cache_read, t.total_input)),
+        ("cache write", lambda t: _share(t.cache_write, t.total_input)),
+        # Shares of the total input: what the cache served, what it stored, the rest.
+        ("uncached", lambda t: _share(t.uncached, t.total_input)),
+        ("total input", lambda t: token_label(t.total_input) or "0"),
+        ("output", lambda t: token_label(t.output) or "0"),
+    ]
+    head = " " * label_w + "".join(f"{t.label:>{col_w}}" for t in windows)
+    tile.add(head, spans=[(0, len(head), "dim")])
+    hint = f"{ctx.open_key} opens Trends · Summary, with the token economics"
+    for name, cell in rows:
+        text = pad(name, label_w) + "".join(f"{cell(t):>{col_w}}" for t in windows)
+        tile.add(text, ("trends", "Summary", hint), spans=[(0, label_w, "dim")])
+    return tile
+
+
+def _averages_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
+    a = c.averages
+    tile = _Tile("AVERAGES", width, f"AVERAGES · last {a.days if a else AVERAGE_DAYS} days")
+    if a is None or a.sessions == 0:
+        msg = f"No sessions in the last {AVERAGE_DAYS} days."
+        tile.add(msg, spans=[(0, len(msg), "dim")])
+        return tile
+    cash, label_w = ctx.cash, 16
+    hint = f"{ctx.open_key} opens Trends · Summary"
+    rows = [
+        ("per active day", cash(a.spend / a.active_days), f"{a.active_days} of {a.days} days"),
+        ("per day", cash(a.spend / a.days), ""),
+        # Session costs are heavy-tailed: the median says "typical", the mean the tail.
+        ("median session", cash(a.median_session or 0.0), ""),
+        ("mean session", cash(a.mean_session or 0.0), ""),
+        ("sessions", f"{a.sessions / a.active_days:.1f}", "per active day"),
+    ]
+    if a.worked_seconds is not None:
+        rows.append(("worked", human_duration(a.worked_seconds / a.active_days), "per active day"))
+    num_w = max(len(v) for _n, v, _d in rows)
+    for name, value, detail in rows:
+        text = f"{pad(name, label_w)}{value:>{num_w}}  {detail}"
+        at = label_w + num_w + 2
+        tile.add(
+            text, ("trends", "Summary", hint), spans=[(0, label_w, "dim"), (at, len(detail), "dim")]
+        )
+    return tile
+
+
+def _rhythm_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
+    tile = _Tile("RHYTHM", width, f"RHYTHM · {RHYTHM_DAYS // 7} weeks")
+    grid = c.rhythm or tuple((0.0,) * 24 for _ in range(7))
+    peak = max((v for row in grid for v in row), default=0.0)
+    pitch = 2 if tile.inner >= 4 + 48 else 1
+    axis = [" "] * (24 * pitch)
+    for hour in range(0, 24, 6):
+        axis[hour * pitch : hour * pitch + 2] = f"{hour:02d}"
+    tile.add("    " + "".join(axis).rstrip(), spans=[(4, 24 * pitch, "dim")])
+    for day in range(7):
+        cells = _heat_cells(grid[day], peak, pitch, ctx.glyphs)
+        tile.add(
+            WEEKDAYS[day] + " " + "".join(ch for ch, _r in cells),
+            spans=[(0, 3, "dim"), *_runs(cells, 4)],
+        )
+    if peak <= 0:
+        msg = "No spend in these weeks."
+        tile.add(
+            msg,
+            ("info", "rhythm", "Spend by the weekday and hour sessions started"),
+            [(0, len(msg), "dim")],
+        )
+        return tile
+    day, hour = max(
+        ((d, h) for d in range(7) for h in range(24)), key=lambda dh: grid[dh[0]][dh[1]]
+    )
+    total = sum(v for row in grid for v in row)
+    text = f"busiest {WEEKDAYS[day]} {hour:02d}h · {ctx.cash(grid[day][hour])} of {ctx.cash(total)}"
+    hint = "A session counts at the hour it started, its whole cost in that cell"
+    tile.add(text, ("info", "rhythm", hint), spans=[(0, 7, "dim")])
+    return tile
+
+
 def _look_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
     tile = _Tile("WORTH A LOOK", width)
     if not c.outliers:
@@ -1520,6 +1919,11 @@ _BUILDERS: dict[str, Callable[[Cockpit, int, _Ctx], _Tile]] = {
     "projects": _projects_tile,
     "look": _look_tile,
     "machines": _machines_tile,
+    "calendar": _calendar_tile,
+    "harnesses": _harnesses_tile,
+    "tokens": _tokens_tile,
+    "averages": _averages_tile,
+    "rhythm": _rhythm_tile,
 }
 
 
@@ -1593,6 +1997,7 @@ def _layout(
     items: list[HomeItem] = []
     spans: list[Span] = []
     boxes: list[Box] = []
+    picks: list[Pick] = []
 
     def place(tiles: Sequence[_Tile], x0s: Sequence[int]) -> None:
         height = max(len(t.rows) for t in tiles) + 2
@@ -1607,6 +2012,8 @@ def _layout(
                 )
             for row, col, length, role in tile.spans:
                 spans.append(Span(base + 1 + row, x0 + 2 + col, length, role))
+            for row, col, kind, value in tile.picks:
+                picks.append(Pick(base + 1 + row, x0 + 2 + col, kind, value))
             title_w = min(display_width(tile.title), max(1, tile.width - 5))  # as render() cuts it
             spans.append(Span(base, x0 + 3, title_w, "title"))
             boxes.append(
@@ -1626,7 +2033,7 @@ def _layout(
         restore = keys.get("maximize", "")
         tile.heading += f" · maximised · {restore} restores" if restore else " · maximised"
         place([tile], [0])
-        return HomeLayout(tuple(lines), tuple(items), tuple(spans), tuple(boxes))
+        return HomeLayout(tuple(lines), tuple(items), tuple(spans), tuple(boxes), tuple(picks))
     panel = 0
     for row in pack_rows(shown, width):
         tiles = []
@@ -1637,4 +2044,4 @@ def _layout(
             tiles.append(tile)
         x0s = [sum(w for _k, w in row[:i]) for i in range(len(row))]
         place(tiles, x0s)
-    return HomeLayout(tuple(lines), tuple(items), tuple(spans), tuple(boxes))
+    return HomeLayout(tuple(lines), tuple(items), tuple(spans), tuple(boxes), tuple(picks))

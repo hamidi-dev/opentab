@@ -324,8 +324,12 @@ REGISTRY: tuple[Context, ...] = (
         None,
         (
             *_SCROLL,
-            Action("left", ("h", "left"), "previous chart day, else the tile column to the left"),
-            Action("right", ("l", "right"), "next chart day, else the tile column to the right"),
+            Action(
+                "left", ("h", "left"), "the tile column to the left; in a chart, the day before"
+            ),
+            Action(
+                "right", ("l", "right"), "the tile column to the right; in a chart, the day after"
+            ),
             Action("next_panel", ("tab",), "next panel"),
             Action("prev_panel", ("shift-tab",), "previous panel"),
             Action("panel_1", ("1",), "jump to panel 1, counting what shows"),
@@ -336,6 +340,7 @@ REGISTRY: tuple[Context, ...] = (
             Action("panel_6", ("6",), "jump to panel 6, counting what shows"),
             Action("panel_7", ("7",), "jump to panel 7, counting what shows"),
             Action("panel_8", ("8",), "jump to panel 8, counting what shows"),
+            Action("panel_9", ("9",), "jump to panel 9, counting what shows"),
             Action("widgets", ("e",), "choose which panels Home shows, and their order"),
             Action("maximize", ("+",), "maximise the selected panel to fill Home, or restore"),
             Action("restore", ("esc",), "back to every panel from a maximised one"),

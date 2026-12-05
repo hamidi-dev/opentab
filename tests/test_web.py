@@ -5225,6 +5225,80 @@ process.stdout.write(JSON.stringify({{
     ]
 
 
+def test_web_home_opt_in_panels_match_the_tui_arithmetic():
+    from datetime import date, timedelta
+
+    from opentab.tui.views import home as home_views
+
+    node = shutil.which("node")
+    if node is None:
+        print("SKIP JavaScript Home opt-in panels: Node.js is not installed (required in CI)")
+        return
+    js = _js_source()
+    names = ("homeMedian", "homeTokens", "homeAverages", "homeRhythm", "homeShare", "addDays")
+    functions = "\n".join(
+        re.search(r"function " + name + r"\([^)]*\) \{.*?\n\}", js, re.S)[0] for name in names
+    )
+    consts = "\n".join(
+        re.search(r"const " + name + r" = .*?;\n", js, re.S)[0]
+        for name in ("H_WEEKDAYS", "H_FIXED")
+    )
+    today = date(2026, 6, 20)
+    rows, models, per_day = [], {}, {}
+    for i in range(0, 100, 3):
+        day = (today - timedelta(days=i)).isoformat()
+        rows.append(
+            {
+                "id": f"s{i}",
+                "date": f"{day} {i % 24:02d}:15:00",
+                "api": 1.0 + i,
+                "dur": 60.0 * i or None,
+            }
+        )
+        models[f"s{i}"] = [
+            {"input": i, "cacheRead": 10 * i, "cacheWrite": 2, "output": 3, "reasoning": 1}
+        ]
+        if i < 30:
+            per_day[day] = (i, 10 * i, 2, 4)
+    sessions = [
+        home_views.HomeSession(r["id"], r["date"], r["date"], r["api"], "", r["id"], r["dur"])
+        for r in rows
+    ]
+    result = subprocess.run(
+        [
+            node,
+            "-e",
+            f"""
+{consts}
+{functions}
+const DATA = {{models: {json.dumps(models)}}};
+const ws = {json.dumps(rows)}, costOf = w => w.api, today = '{today.isoformat()}';
+process.stdout.write(JSON.stringify({{
+  tokens: homeTokens(ws, today), avg: homeAverages(ws, costOf, today), rhythm: homeRhythm(ws, costOf, today),
+  shares: [homeShare(0, 0), homeShare(1, 1000), homeShare(1, 4)],
+}}));
+""",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    got = json.loads(result.stdout)
+    want = home_views.token_windows(per_day, today)
+    assert [(t["label"], t["total"], t["cacheRead"], t["output"]) for t in got["tokens"]] == [
+        (t.label, t.total_input, t.cache_read, t.output) for t in want
+    ]
+    avg = home_views.range_averages(sessions, today)
+    assert (got["avg"]["active"], got["avg"]["sessions"], got["avg"]["spend"]) == (
+        avg.active_days,
+        avg.sessions,
+        avg.spend,
+    )
+    assert (got["avg"]["median"], got["avg"]["worked"]) == (avg.median_session, avg.worked_seconds)
+    assert got["rhythm"] == [list(row) for row in home_views.week_rhythm(sessions, today)]
+    assert got["shares"] == ["—", "<1%", "25%"]
+
+
 def test_web_home_lanes_and_sparkline_match_the_tui():
     from opentab.tui.views import home as home_views
 
@@ -5459,7 +5533,7 @@ const HOME_DATA = {widgets: [['now', 'full'], ['machines', '1/3']], live: {}, la
   ...Array.from({length: 4}, (_, i) => ({name: 'saved-' + i, status: 'never pulled'})),
 ]};
 const HOME = {open: false, zoom: null, index: 0, day: 29};
-const H_DEFAULT = [['now', 'full']], H_SIZES = {full: 6, '1/3': 2}, H_LIMITS = {laneLimit: 6};
+const H_DEFAULT = [['now', 'full']], H_EXTRA = ['machines'], H_SIZES = {full: 6, '1/3': 2}, H_LIMITS = {laneLimit: 6};
 const W = [{id: 'l', machine: 'local'}, {id: 'r', machine: name}], BROWSE_TABS = [];
 const location = {hash: '#/work'};
 let BROWSE = 'work', FOCUS = 'work', resets = 0;

@@ -619,6 +619,10 @@ class App:
         self.config_writable = False  # CLI state policy; recheck current demo mode on writes
         self.home_index = 0
         self.home_chart_day = home_views.CHART_DAYS - 1  # the chart cursor starts on today
+        self.home_cal_back = 0  # the calendar cursor, in days before today
+        # The grid stepped into with Enter on its cursor line, "calendar" or "chart":
+        # there the arrows move its cursor; elsewhere h/l always hop between panels.
+        self.home_focus = ""
         self._home_return = False
         self._home_cache: tuple | None = None
         # Saved `home_widgets` entries as found, unknown ones included (widget_order
@@ -1236,6 +1240,23 @@ class App:
                 read += cache_read
         return (read / prompt if prompt > 0 else None), prompt
 
+    def _home_token_days(self, workflows, today) -> dict[str, list[int]]:
+        # Per start day (uncached, cache read, cache write, output) for the TOKENS panel.
+        first = (today - timedelta(days=29)).isoformat()
+        out: dict[str, list[int]] = {}
+        for w in workflows:
+            day = w.created_at[:10]
+            if day < first:
+                continue
+            sums = out.setdefault(day, [0, 0, 0, 0])
+            for row in self.model_mix(w.id):
+                uncached, output, reasoning, cache_read, cache_write = model_row_split(row)
+                sums[0] += int(uncached)
+                sums[1] += int(cache_read)
+                sums[2] += int(cache_write)
+                sums[3] += int(output + reasoning)  # reasoning is billed as output
+        return out
+
     def _home_retention(self, sessions, now: datetime) -> list[tuple[str, int, int]]:
         # Harness history that deletes itself: Claude Code prunes transcripts idle for
         # cleanupPeriodDays. Count the sessions that go within the coming week.
@@ -1343,7 +1364,12 @@ class App:
             len(self._home_lanes),
         )
         if self._home_cache is not None and self._home_cache[0] == key:
-            return replace(self._home_cache[1], chart_day=self.home_chart_day)
+            return replace(
+                self._home_cache[1],
+                chart_day=self.home_chart_day,
+                calendar_back=self.home_cal_back,
+                focus=self.home_focus,
+            )
         r = self.renderer
         combined = len({w.source for w in workflows}) > 1
         estimated = self._home_estimated(workflows)
@@ -1379,6 +1405,7 @@ class App:
         models = None
         cache_hit = cache_usual = None
         cache_prompt = 0
+        tokens = None
         recent_models: list[tuple[str, float]] = []
         earlier_models: list[tuple[str, float]] = []
         if self._models_loaded:
@@ -1392,6 +1419,7 @@ class App:
             cache_hit, cache_prompt = self._home_cache_rates(workflows, {today.isoformat()})
             prior = {(today - timedelta(days=i)).isoformat() for i in range(1, 8)}
             cache_usual, _prompt = self._home_cache_rates(workflows, prior)
+            tokens = home_views.token_windows(self._home_token_days(workflows, today), today)
         cash = (lambda v: "~" + money(v)) if estimated else money
         alerts = home_views.cockpit_alerts(
             live,
@@ -1428,9 +1456,16 @@ class App:
             plans=plans,
             pace=pace,
             chart_day=self.home_chart_day,
+            calendar_back=self.home_cal_back,
+            focus=self.home_focus,
             estimated=estimated,
             scope="" if combined else self.store.source_name,
             lanes=self._home_today_lanes(sessions, now),
+            calendar=home_views.calendar_days(daily, today),
+            harnesses=home_views.harness_spend(sessions),
+            tokens=tokens,
+            averages=home_views.range_averages(sessions, today),
+            rhythm=home_views.week_rhythm(sessions, today),
             plan_notes=tuple(
                 (vendor, note)
                 for provider, (_m, vendor, _h) in self.USAGE_PROVIDERS.items()
@@ -1451,6 +1486,8 @@ class App:
                 filter(None, (self.keymap.label("home", a) for a in ("left", "right")))
             ),
             "maximize": self.keymap.label("home", "maximize"),
+            "rows": "/".join(filter(None, (self.keymap.label("home", a) for a in ("down", "up")))),
+            "back": self.keymap.label("home", "restore"),
         }
         # The digest is memoized per minute; ages and working/idle read the clock now.
         cockpit = replace(self.home_cockpit(), now=datetime.now())
@@ -1565,6 +1602,8 @@ class App:
                 self.notify("session not in the current scope", "error")
         elif item.kind == "machine-info":
             self.notify("No history open for this machine")
+        elif item.kind == "info":
+            self.notify(item.hint)
         elif item.kind in ("explorer", "machine"):
             # Start at the explorer's top level, not in a drill Home was opened over
             # (`.` is the way back to that). Then put the date or machine in scope.
@@ -1583,7 +1622,10 @@ class App:
                 self._home_return = True
             else:
                 self.select_date(item.key)
-        elif item.kind in ("day", "chartday"):
+        elif item.kind in self._HOME_GRIDS and self.home_focus != self._HOME_GRIDS[item.kind]:
+            self.home_focus = self._HOME_GRIDS[item.kind]  # step in; Enter there opens the day
+        elif item.kind in ("day", "chartday", "calday"):
+            self.home_focus = ""
             if self.drill_into_date(item.key):
                 self._home_return = True
             else:
@@ -1610,9 +1652,11 @@ class App:
             else:
                 self.notify(home_views.plan_source_note(item.key))
         else:
-            tab, kind = {"model": ("Models", "model"), "project": ("Projects", "project")}[
-                item.kind
-            ]
+            tab, kind = {
+                "model": ("Models", "model"),
+                "project": ("Projects", "project"),
+                "harness": ("Harnesses", "source"),
+            }[item.kind]
             self.open_trends()
             if tab not in self.trend_tabs:
                 return
@@ -1663,12 +1707,35 @@ class App:
         if side:
             self.home_index = min(side)[1]
 
+    _HOME_GRIDS = {"calday": "calendar", "chartday": "chart"}  # cursor line -> its grid
+
+    def _home_grid_key(self, act: str | None) -> bool:
+        """Inside a grid: the calendar moves by week (left/right) and day (up/down), the
+        chart by day (left/right). Esc steps out; Enter opens the day. Any other key
+        leaves the grid first and then does what it does on Home."""
+        if self.home_focus == "calendar" and act in ("left", "right", "up", "down"):
+            step = {"left": 7, "right": -7, "up": 1, "down": -1}[act]  # in days back
+            # The oldest day the tile draws; a narrow tile shows fewer weeks.
+            oldest = max((p.value for p in self.renderer.home_picks), default=0)
+            self.home_cal_back = max(0, min(self.home_cal_back + step, oldest))
+            return True
+        if self.home_focus == "chart" and act in ("left", "right"):
+            step = 1 if act == "right" else -1
+            self.home_chart_day = max(0, min(self.home_chart_day + step, home_views.CHART_DAYS - 1))
+            return True
+        if act == "select":
+            return False  # open_home_item opens the picked day and leaves the grid
+        self.home_focus = ""
+        return act == "restore"  # Esc only leaves; the rest carry on as on Home
+
     def _home_key(self, key: int | str, stdscr: curses.window | None = None) -> bool:
         if key == 3:  # Ctrl-C
             return False
         if self.launch_menu is not None:
             return self.handle_launch_key(key)
         act = self.keymap.action("home", key)
+        if self.home_focus and self._home_grid_key(act):
+            return True
         items = self.home_items()
         n = len(items)
         if act in ("down", "up", "page_down", "page_up", "top", "bottom"):
@@ -1678,17 +1745,7 @@ class App:
             target = 0 if act == "top" else n - 1 if act == "bottom" else self.home_index + step
             self.home_index = max(0, min(target, max(0, n - 1)))
         elif act in ("left", "right"):
-            item = items[min(self.home_index, n - 1)] if n else None
-            step = 1 if act == "right" else -1
-            last = home_views.CHART_DAYS - 1
-            if (
-                item is not None
-                and item.kind == "chartday"
-                and 0 <= self.home_chart_day + step <= last
-            ):
-                self.home_chart_day += step  # walk the chart's day cursor
-            else:
-                self._home_hop(items, act == "right")
+            self._home_hop(items, act == "right")  # the grids take h/l only once stepped in
         elif act == "maximize":
             self.toggle_home_zoom()
         elif act == "restore":
@@ -1775,10 +1832,23 @@ class App:
             self.home_index = max(0, min(self.home_index + (1 if down else -1), max(0, n - 1)))
             return True
         target = self.renderer.hit(my, mx) if (click or double) else None
+        if click or double:
+            self.home_focus = "calendar" if target and target[0] == "homepick" else ""
         if target and target[0] == "homerow":
             self.home_index = max(0, min(target[1], max(0, n - 1)))
             if double:
                 self.open_home_item()
+        elif target and target[0] == "homepick":
+            # A calendar cell: move the calendar's cursor there and select its line.
+            picks = self.renderer.home_picks
+            if 0 <= target[1] < len(picks):
+                self.home_cal_back = picks[target[1]].value
+                items = self.home_items()
+                self.home_index = next(
+                    (i for i, it in enumerate(items) if it.kind == "calday"), self.home_index
+                )
+                if double:
+                    self.open_home_item()
         elif target and target[0] == "modetab":
             self._apply_click(target, False)  # the header's tab strip: Home or a mode
         return True
