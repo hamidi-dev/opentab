@@ -5361,7 +5361,8 @@ function renderPrices() {
   const ASC = new Set(['model', 'eff']);
   const key = PRICES.sort;
   const val = { model: r => r.model.toLowerCase(), eff: r => r.eff, use: r => r.share,
-    input: r => r.price[0], output: r => r.price[1], cache_read: r => r.price[2], cache_write: r => r.price[3] }[key];
+    input: r => r.price[0], output: r => r.price[1], cache_read: r => r.price[2], cache_write: r => r.price[3],
+    window: r => (r.card || {}).context || 0 }[key];
   const flip = PRICES.desc ? -1 : 1;
   if (PRICES.view === 'flat' || PRICES.view === 'all') {
     rows.sort((a, b) => { const x = val(a), y = val(b); return (x < y ? -1 : x > y ? 1 : 0) * flip; });
@@ -5377,7 +5378,7 @@ function renderPrices() {
   }
   const ranges = priceRanges(rows);
   const usePeak = Math.max(...rows.map(r => r.share), 0);
-  const COLS = [['model', 'Model', 'l'], ['eff', 'eff $/M'], ['use', 'use'], ['input', 'in/M'], ['output', 'out/M'], ['cache_read', 'cacheR'], ['cache_write', 'cacheW']];
+  const COLS = [['model', 'Model', 'l'], ['eff', 'eff $/M'], ['use', 'use'], ['input', 'in/M'], ['output', 'out/M'], ['cache_read', 'cacheR'], ['cache_write', 'cacheW'], ['window', 'ctx']];
   const th = COLS.map(([k, label, cls]) => h('th', {
     class: (cls === 'l' ? 'l' : '') + (key === k ? ' sorted' : ''),
     onclick: () => { PRICES.desc = key === k ? !PRICES.desc : !ASC.has(k); PRICES.sort = k; renderPrices(); },
@@ -5394,10 +5395,10 @@ function renderPrices() {
   shown.forEach(r => {
     const pinnedRow = isPinned(r);
     if (pinnedRow) {
-      if (lastGrp !== '★') { lastGrp = '★'; body.push(h('tr', { class: 'grp' }, h('td', { colspan: 7 }, '▸ ★ pinned'))); }
+      if (lastGrp !== '★') { lastGrp = '★'; body.push(h('tr', { class: 'grp' }, h('td', { colspan: 8 }, '▸ ★ pinned'))); }
     } else if (PRICES.view === 'family' || PRICES.view === 'provider') {
       const g = PRICES.view === 'family' ? (r.familyLabel || 'Other') : (r.routes[0] || '(direct)');
-      if (g !== lastGrp) { lastGrp = g; body.push(h('tr', { class: 'grp' }, h('td', { colspan: 7 }, '▸ ' + g))); }
+      if (g !== lastGrp) { lastGrp = g; body.push(h('tr', { class: 'grp' }, h('td', { colspan: 8 }, '▸ ' + g))); }
     }
     const [ir, orr, crr, cwr] = r.price;
     const crCell = crr <= 0 && ir > 0 ? h('td', { class: 'mut' }, '—') : heatTd(crr, ranges[3], crr.toFixed(2));
@@ -5419,11 +5420,13 @@ function renderPrices() {
       heatTd(ir, ranges[1], ir.toFixed(2)),
       heatTd(orr, ranges[2], orr.toFixed(2)),
       crCell,
-      heatTd(cwr, ranges[4], cwr.toFixed(2))));
-    if (open) body.push(h('tr', { class: 'pr-card' }, h('td', { colspan: 7 },
+      heatTd(cwr, ranges[4], cwr.toFixed(2)),
+      // The largest window the card offers (TUI: prices.window_cell); a harness may run less.
+      (r.card || {}).context ? h('td', null, ctxLabel(r.card.context)) : h('td', { class: 'mut' }, '—')));
+    if (open) body.push(h('tr', { class: 'pr-card' }, h('td', { colspan: 8 },
       h('dl', null, priceCardRows(r).flatMap(([k, v]) => [h('dt', null, k), h('dd', null, v)])))));
   });
-  if (cut) body.push(h('tr', { class: 'grp' }, h('td', { colspan: 7, class: 'mut' }, '… ' + cut.toLocaleString() + ' more — filter or sort to narrow')));
+  if (cut) body.push(h('tr', { class: 'grp' }, h('td', { colspan: 8, class: 'mut' }, '… ' + cut.toLocaleString() + ' more — filter or sort to narrow')));
   const panel = h('div', { class: 'tr-panel' },
     h('div', { class: 'tr-head' },
       h('h3', null, 'Model prices'),

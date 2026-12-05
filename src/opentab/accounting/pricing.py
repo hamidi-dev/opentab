@@ -943,6 +943,9 @@ def model_card_info(name: str) -> dict:
     """
     mid, tiers, info = _selected_card(_mode_price_name(name))
     card = _public_card(mid, {**info, "tiers": list(tiers)})
+    window = listed_context_window(name)  # the catalog's own figure, never a guess
+    if window and "context" not in card:
+        card["context"] = window
     factor = _grok_build_alias(name)[1]
     if factor != 1.0:
         # The card must show the rates model_price() charges, tiers included.
@@ -1017,12 +1020,21 @@ def has_catalog_row(name: str) -> bool:
     return any(mid in prices for prices, _limits, _tree, _meta, _vendor in _layers())
 
 
-def model_context_window(name: str) -> int:
+def listed_context_window(name: str) -> int | None:
+    """The context window the price catalog lists for a model, or None when it lists none."""
     # Local models still have context windows, so unlike price resolution they do not short-circuit.
     mid = _gpt_version_to_dots(str(_mode_price_name(name)).rsplit("/", 1)[-1].lower())
     for _prices, limits, _tree, _meta, _vendor in _layers():
         if mid in limits:
             return limits[mid]
+    return None
+
+
+def model_context_window(name: str) -> int:
+    listed = listed_context_window(name)
+    if listed is not None:
+        return listed
+    mid = _gpt_version_to_dots(str(_mode_price_name(name)).rsplit("/", 1)[-1].lower())
     return next(
         (w for needle, w in MODEL_CONTEXT_FALLBACKS if needle in mid), DEFAULT_CONTEXT_WINDOW
     )
