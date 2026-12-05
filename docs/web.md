@@ -20,8 +20,9 @@ The browser opens on the same Home as the terminal app: Now, Plans, the 30-day
 chart with its day cursor, today's session lanes, models, projects and **Worth a look**,
 in the panels, order and sizes chosen with `e` in the terminal app, with the same keys
 (`j`/`k`, `1`-`7`, `Tab`, `h`/`l`, `Enter`, `.`, and `+`/`Esc` to maximise a panel
-and restore the grid) and a **⌂ home** button in the
-header. Home is the top level: `Enter` on the today line goes to the explorer's top
+and restore the grid). Home takes the explorer's place under its header, and **Home**
+is the first button of the explorer's Time/Projects/Harnesses/Machines switch on both
+sides. Home is the top level: `Enter` on the today line goes to the explorer's top
 level, `.` back to where you were, and `Esc` from the explorer's top level comes back
 once any drill is closed. `$` re-prices it in place. A saved HTML file shows Home as
 of the moment it was exported, like the explorer's snapshot day; figures that need a

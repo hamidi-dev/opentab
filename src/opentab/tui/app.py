@@ -1740,6 +1740,8 @@ class App:
             self.home_index = max(0, min(target[1], max(0, n - 1)))
             if double:
                 self.open_home_item()
+        elif target and target[0] == "modetab":
+            self._apply_click(target, False)  # the header's tab strip: Home or a mode
         return True
 
     def open_prices(self) -> None:
@@ -2239,6 +2241,10 @@ class App:
 
     def mode_tab_list(self) -> list[tuple[str, str]]:
         return [(mode.label, mode.key) for mode in self.BROWSE_MODES]
+
+    def strip_tab_list(self) -> list[tuple[str, str]]:
+        """The tab strip under the header: Home first, then the browse modes."""
+        return [("Home", "home"), *self.mode_tab_list()]
 
     def switch_browse_mode(self, mode: str) -> None:
         self.set_browse_mode(mode)
@@ -11352,11 +11358,16 @@ class App:
             self.toggle_trace_output(value)
             return
         if kind == "modetab":
-            # The top-level Time/Projects/Machines strip: switch mode (works from a
-            # drilled session too, via switch_browse_mode).
-            tabs = self.mode_tab_list()
+            # The top-level Home/Time/Projects/... strip: Home, or switch mode (works
+            # from a drilled session too, via switch_browse_mode).
+            tabs = self.strip_tab_list()
             if 0 <= value < len(tabs):
-                self.switch_browse_mode(tabs[value][1])
+                if tabs[value][1] == "home":
+                    if not self.home:
+                        self.open_home()
+                else:
+                    self.home = False
+                    self.switch_browse_mode(tabs[value][1])
             return
         if kind == "tab":
             if self.view == "browse":

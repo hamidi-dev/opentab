@@ -1860,6 +1860,7 @@ FOOTER_ORDER = (
 # Home is the calm screen: its footer names only these, in this order.
 HOME_FOOTER = (
     "home-enter",
+    "home-close",
     "home-move",
     "home-panels",
     "home-max",
@@ -1867,7 +1868,6 @@ HOME_FOOTER = (
     "home-launch",
     "trends",
     "prices",
-    "home-close",
     "home-quit",
 )
 
