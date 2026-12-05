@@ -1543,7 +1543,8 @@ class App:
         return home_views.widget_order(self.home_widgets)
 
     def open_home_widget_menu(self) -> None:
-        self.set_home_zoom(None)  # the picker previews the grid it edits
+        if self.home_zoom is not None:  # the picker previews the grid it edits
+            self.set_home_zoom(None)
         self.home_widget_draft = list(self.home_widget_order())
         self.home_widget_menu_index = 0
         self.home_widget_menu = True
