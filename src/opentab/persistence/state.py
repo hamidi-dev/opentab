@@ -287,6 +287,23 @@ def save_state(app: App) -> None:
             app._state_set_baseline = local_sets
 
 
+def update_home_widgets(build, path: str | None = None) -> list | None:
+    """Replace only `home_widgets` in state.json; the new list or None when refused.
+
+    `build` maps the saved list (as found, possibly malformed) to the one to store, so
+    entries a newer version wrote survive. Everything else in the file stays as it is:
+    a browser edit must not rewrite the sorts or theme a running TUI owns.
+    """
+    path = path or state_path()
+    with _locked(path):
+        current, readable = read_state(path)
+        if not readable:
+            return None
+        widgets = build(current.get("home_widgets"))
+        current["home_widgets"] = widgets
+        return widgets if _write_state(current, path) else None
+
+
 def update_state(
     operation: str,
     key: str,

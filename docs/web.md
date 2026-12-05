@@ -18,7 +18,7 @@ work.
 
 The browser opens on the same Home as the terminal app: Now, Plans, the 30-day
 chart with its day cursor, today's session lanes, models, projects and **Worth a look**,
-in the panels, order and sizes chosen with `e` in the terminal app, with the same keys
+in the panels, order and sizes chosen with `e`, with the same keys
 (`j`/`k`, `1`–`9`, `Tab`, `h`/`l`, `Enter`, `.`, and `+`/`Esc` to maximise a panel
 and restore the grid). Home takes the explorer's place under its header, and **Home**
 is the first button of the explorer's Time/Projects/Harnesses/Machines switch on both
@@ -32,6 +32,13 @@ The opt-in **Machines** panel opens the selected machine's existing explorer vie
 Served live, it also shows saved or cached machines whose history isn't open, without
 connecting or exposing connection details. Saved HTML only shows machines already
 in the report; demo omits the additional roster and exact pull ages.
+
+Served live, `e` on Home opens the same layout picker as the terminal app, beside Home
+so the grid previews each change: `Space` shows or hides a panel, `K`/`J` move it,
+`<`/`>` resize it, `d` restores the defaults, `Enter` keeps the layout and `Esc` drops
+it (each row also has buttons). Keeping saves it to `state.json`, so the terminal app
+opens with it too; nothing else in that file changes. A saved HTML file, demo and
+`--no-state` show the layout read-only.
 
 The other opt-in panels (Calendar, Harnesses, Tokens, Averages, Rhythm) are computed in
 the page from the sessions and model rows it already carries, so `$` re-prices them

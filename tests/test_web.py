@@ -5299,6 +5299,97 @@ process.stdout.write(JSON.stringify({{
     assert got["shares"] == ["—", "<1%", "25%"]
 
 
+def test_web_home_layout_saves_only_home_widgets_from_the_served_picker():
+    app = app_with([workflow("w1", "2026-05-01 10:00:00")])
+    with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {"XDG_STATE_HOME": root}):
+        path = os.path.join(root, "opentab", "state.json")
+        os.makedirs(os.path.dirname(path))
+        future = {"widget": "from-the-future", "show": True}
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"theme": "nord", "home_widgets": [future]}, fh)
+        server = report.ReportServer(("127.0.0.1", 0), app)
+        try:
+            assert '"pinned":"now"' in server.page()  # the picker's data rides along
+            status, body = server.save_home_layout(
+                {"order": [["calendar", True, "full"], ["look", False, "2/3"]]}
+            )
+            assert status == 200 and body["ok"]
+            assert body["order"][:3] == [
+                ["now", True, "full"],
+                ["calendar", True, "full"],
+                ["look", False, "2/3"],
+            ]
+            assert ["calendar", "full"] in body["widgets"] and ["look", "2/3"] not in body[
+                "widgets"
+            ]
+            with open(path, encoding="utf-8") as fh:
+                state = json.load(fh)
+            assert state["theme"] == "nord"  # nothing but home_widgets is rewritten
+            assert future in state["home_widgets"] and state["home_widgets"] == app.home_widgets
+            for bad in (
+                {"order": [["nope", True, "full"]]},
+                {"order": [["look", True, "1/3"]]},  # not a size Worth a look takes
+                {"order": [["look", 1, "2/3"]]},
+                {"order": [["look", True, "2/3"], ["look", True, "2/3"]]},
+                {"order": [["look", True, "2/3"]], "extra": 1},
+                {"order": []},
+                None,
+            ):
+                assert server.save_home_layout(bad)[0] == 400, bad
+            with patch.object(app.args, "no_state", True, create=True):
+                assert server.save_home_layout({"order": [["look", True, "2/3"]]})[0] == 403
+                server._page = None
+                assert '"pinned":"now"' not in server.page()
+        finally:
+            server.server_close()
+
+
+def test_web_home_picker_keeps_now_pinned_and_sizes_in_bounds():
+    node = shutil.which("node")
+    if node is None:
+        print("SKIP JavaScript Home picker: Node.js is not installed (required in CI)")
+        return
+    js = _js_source()
+    functions = "\n".join(
+        re.search(r"function " + name + r"\([^)]*\) \{.*?\n\}", js, re.S)[0]
+        for name in ("homePickDefaults", "homePickEdit")
+    )
+    result = subprocess.run(
+        [
+            node,
+            "-e",
+            f"""
+const assert = require('node:assert/strict');
+function renderHome() {{}}
+function renderHomePick() {{}}
+const HOME_DATA = {{layout: {{pinned: 'now', catalog: {{
+  now: {{sizes: ['full'], size: 'full', show: true}},
+  look: {{sizes: ['full', '2/3', '1/2'], size: '2/3', show: true}},
+  rhythm: {{sizes: ['full', '2/3', '1/2'], size: '1/2', show: false}},
+}}}}}};
+const HOME = {{pick: {{draft: [['now', true, 'full'], ['look', true, '2/3'], ['rhythm', false, '1/2']], i: 0, error: ''}}}};
+{functions}
+homePickEdit('toggle'); homePickEdit('down');
+assert.deepEqual(HOME.pick.draft[0], ['now', true, 'full']);  // Now: always shown, always first
+HOME.pick.i = 1; homePickEdit('up');
+assert.equal(HOME.pick.draft[1][0], 'look');  // nothing moves above Now
+homePickEdit('narrower'); homePickEdit('narrower');
+assert.equal(HOME.pick.draft[1][2], '1/2');  // stops at its narrowest
+homePickEdit('wider'); homePickEdit('wider'); homePickEdit('wider');
+assert.equal(HOME.pick.draft[1][2], 'full');
+homePickEdit('down'); homePickEdit('toggle');
+assert.deepEqual(HOME.pick.draft.map(r => r[0]), ['now', 'rhythm', 'look']);
+assert.equal(HOME.pick.draft[2][1], false);
+homePickEdit('defaults');
+assert.deepEqual(HOME.pick.draft, [['now', true, 'full'], ['look', true, '2/3'], ['rhythm', false, '1/2']]);
+""",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_web_home_lanes_and_sparkline_match_the_tui():
     from opentab.tui.views import home as home_views
 

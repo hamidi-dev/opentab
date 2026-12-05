@@ -41,6 +41,7 @@ from opentab.accounting.tiers import (
 )
 from opentab.accounting.tools import tool_calls_from_turns
 from opentab.persistence.session_tags import TagError
+from opentab.persistence.state import update_home_widgets
 from opentab.persistence.work_items import WorkItemError
 from opentab.presentation.themes import DEFAULT_THEME, state_color_hex
 from opentab.presentation.whats_new import public_payload
@@ -588,6 +589,25 @@ def _home_payload(app: App, workflows: list[dict] = (), *, live: bool = False) -
     return out
 
 
+def home_layout_payload(app: App) -> dict:
+    """What the browser's e picker edits: every panel in order, and what each allows."""
+    order = app.home_widget_order()
+    return {
+        "order": [[slot.key, slot.show, slot.size] for slot in order],
+        "widgets": [[slot.key, slot.size] for slot in order if slot.show],
+        "catalog": {
+            w.key: {
+                "label": w.label,
+                "sizes": list(w.sizes),
+                "size": w.size,
+                "show": w.default_show,
+            }
+            for w in home_views.WIDGETS
+        },
+        "pinned": home_views.PINNED_WIDGET,
+    }
+
+
 def _machine_meta_payload(app: App) -> dict:
     meta_by_name = app.machine_meta()
     if not meta_by_name:
@@ -1127,6 +1147,9 @@ class _Handler(BaseHTTPRequestHandler):
         elif path == "/api/tags":
             status, body = server.save_tags(self._read_json(TAG_REQUEST_BYTES))
             self._send(status, "application/json; charset=utf-8", json.dumps(body).encode("utf-8"))
+        elif path == "/api/home-layout":
+            status, body = server.save_home_layout(self._read_json(8 * 1024))
+            self._send(status, "application/json; charset=utf-8", json.dumps(body).encode("utf-8"))
         elif path == "/api/work":
             status, body = server.save_work(self._read_json(16 * 1024))
             self._send(status, "application/json; charset=utf-8", json.dumps(body).encode("utf-8"))
@@ -1189,8 +1212,44 @@ class ReportServer(HTTPServer):
             if self._node_snapshot is None:
                 self._node_snapshot = secrets.token_urlsafe()
             payload["meta"]["nodeSnapshot"] = self._node_snapshot
+            if self.layout_editable():
+                payload["home"]["layout"] = home_layout_payload(self.app)
             self._page = render_html(payload)
         return self._page
+
+    def layout_editable(self) -> bool:
+        # The same gate as every other saved preference: never in demo or --no-state.
+        app = self.app
+        return not app.store.demo and not getattr(app.args, "no_state", False)
+
+    def save_home_layout(self, body) -> tuple[int, dict]:
+        """Validate a full panel order from the browser's e picker and save only it."""
+        invalid = (400, {"ok": False, "code": "invalid", "message": "invalid layout"})
+        if not self.layout_editable():
+            return 403, {"ok": False, "code": "disabled", "message": "preferences are off"}
+        order = body.get("order") if isinstance(body, dict) and set(body) == {"order"} else None
+        if not isinstance(order, list) or not 0 < len(order) <= len(home_views.WIDGETS):
+            return invalid
+        entries, seen = [], set()
+        for entry in order:
+            if not (isinstance(entry, list) and len(entry) == 3):
+                return invalid
+            key, show, size = entry
+            widget = home_views.WIDGET_BY_KEY.get(key) if isinstance(key, str) else None
+            if widget is None or key in seen or not isinstance(show, bool):
+                return invalid
+            if size not in widget.sizes:
+                return invalid
+            seen.add(key)
+            entries.append({"widget": key, "show": show, "size": size})
+        # Normalised as the terminal reads it: Now pinned first, missing widgets join.
+        slots = home_views.widget_order(entries)
+        saved = update_home_widgets(lambda found: home_views.save_widget_order(slots, found))
+        if saved is None:
+            return 500, {"ok": False, "code": "unwritable", "message": "state.json is unreadable"}
+        self.app.home_widgets = saved
+        self._page = None
+        return 200, {"ok": True, **home_layout_payload(self.app)}
 
     def read_tags(self) -> dict | None:
         self.app.refresh_tags()
