@@ -150,7 +150,7 @@ WIDGETS = (
         ("full", "2/3", "1/2", "1/3"),
         "1/3",
         "Averages: per day and session",
-        40,
+        30,  # the card shortens its labels to fit a third of a 96-column terminal
         False,
     ),
     Widget(
@@ -1838,31 +1838,65 @@ def _tokens_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
 
 
 def _averages_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
+    """A stat card: spend per active day over a 30-day sparkline, then the figures."""
     a = c.averages
-    tile = _Tile("AVERAGES", width, f"AVERAGES · last {a.days if a else AVERAGE_DAYS} days")
+    tile = _Tile("AVERAGES", width, f"AVERAGES · {a.days if a else AVERAGE_DAYS} days")
     if a is None or a.sessions == 0:
         msg = f"No sessions in the last {AVERAGE_DAYS} days."
         tile.add(msg, spans=[(0, len(msg), "dim")])
         return tile
-    cash, label_w = ctx.cash, 16
-    hint = f"{ctx.open_key} opens Trends · Summary"
-    rows = [
-        ("per active day", cash(a.spend / a.active_days), f"{a.active_days} of {a.days} days"),
-        ("per day", cash(a.spend / a.days), ""),
-        # Session costs are heavy-tailed: the median says "typical", the mean the tail.
-        ("median session", cash(a.median_session or 0.0), ""),
-        ("mean session", cash(a.mean_session or 0.0), ""),
-        ("sessions", f"{a.sessions / a.active_days:.1f}", "per active day"),
+    cash = ctx.cash
+    item = ("trends", "Summary", f"{ctx.open_key} opens Trends · Summary")
+    head = cash(a.spend / a.active_days)
+    tail = f" per active day · {cash(a.spend / a.days)} per day"
+    # Every day active: the two figures are one; a narrow tile keeps only the first.
+    if a.active_days >= a.days or display_width(head + tail) > tile.inner:
+        tail = " per active day"
+    tile.add(head + tail, item, spans=[(0, len(head), "sel"), (len(head), len(tail), "dim")])
+    # The days behind it: spend per day as a sparkline, a dot where nothing ran.
+    days = list(c.spark)[-a.days :]
+    count = f"  {a.active_days}/{a.days} days"
+    room = tile.inner - len(count)
+    days = days[-room:] if room < len(days) else days
+    peak = max(days, default=0.0)
+    wide = max(1, min(3, room // max(1, len(days))))  # a wide tile draws each day wider
+    cells = []
+    for v in days:
+        if v > 0 and peak > 0:
+            cells += [(SPARK[max(0, min(7, int(v / peak * 8 - 1e-9)))], "bar")] * wide
+        else:
+            cells += [("·", "dim")] + [(" ", "")] * (wide - 1)
+    tile.add(
+        "".join(ch for ch, _r in cells) + count,
+        spans=[*_runs(cells, 0), (len(cells), len(count), "dim")],
+    )
+    tile.add("")
+    figures = [
+        ("sessions/day", f"{a.sessions / a.active_days:.1f}"),
+        (
+            ("worked/day", human_duration(a.worked_seconds / a.active_days))
+            if a.worked_seconds is not None
+            else ("per day", cash(a.spend / a.days))
+        ),
+        # Session costs are heavy-tailed: the median is the typical one, the mean the tail.
+        ("typical session", cash(a.median_session or 0.0)),
+        ("mean session", cash(a.mean_session or 0.0)),
     ]
-    if a.worked_seconds is not None:
-        rows.append(("worked", human_duration(a.worked_seconds / a.active_days), "per active day"))
-    num_w = max(len(v) for _n, v, _d in rows)
-    for name, value, detail in rows:
-        text = f"{pad(name, label_w)}{value:>{num_w}}  {detail}"
-        at = label_w + num_w + 2
-        tile.add(
-            text, ("trends", "Summary", hint), spans=[(0, label_w, "dim"), (at, len(detail), "dim")]
-        )
+    cols = 4 if tile.inner >= 4 * 18 else 2  # 2×2 or one row: never a stray fourth
+    col_w = tile.inner // cols
+    if col_w < 17:  # a narrow third: the short names, still one space apart
+        short = {"typical session": "typical", "mean session": "mean"}
+        figures = [(short.get(name, name), value) for name, value in figures]
+    for at in range(0, len(figures), cols):
+        group = figures[at : at + cols]
+        labels = "".join(pad(name, col_w) for name, _v in group).rstrip()
+        tile.add(labels, spans=[(0, len(labels), "dim")])
+        values = "".join(pad(value, col_w) for _n, value in group).rstrip()
+        tile.add(values, item)
+    median_cost, mean_cost = a.median_session or 0.0, a.mean_session or 0.0
+    if median_cost > 0 and mean_cost >= 2 * median_cost:
+        note = f"mean is {mean_cost / median_cost:.0f}× typical: a few big sessions"
+        tile.add(note, spans=[(0, len(note), "dim")])
     return tile
 
 
