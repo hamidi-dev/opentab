@@ -1569,7 +1569,7 @@ class App:
             resized = home_views.resize(draft[i], -1 if act == "wider" else 1)
             if resized == draft[i]:
                 sizes = home_views.WIDGET_BY_KEY[draft[i].key].sizes
-                what = "has one size" if len(sizes) == 1 else f"is already {act} than that"
+                what = "has one size" if len(sizes) == 1 else f"can't get any {act}"
                 self.notify(f"{home_views.WIDGET_BY_KEY[draft[i].key].name.title()} {what}")
             draft[i] = resized
         elif act in ("move_up", "move_down"):
