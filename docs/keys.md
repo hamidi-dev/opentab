@@ -9,25 +9,29 @@ Every key below can be remapped; see [Remap any key](configuration.md#remap-any-
 
 ## How the views nest
 
-OpenTab opens on **Home**, a cockpit over a dashboard, in five numbered panels:
+OpenTab opens on **Home**, a cockpit over a dashboard, in six numbered panels:
 
 - **[1] Now**: sessions active in the last 20 minutes with model, turns, cost,
-  context fill and roughly how many turns until the window is full; subscription
-  plan meters (ChatGPT's 5-hour and weekly percent, read from the latest Codex
-  session; Claude Code records none); today's spend against a usual day, the
-  burn per worked hour and today's cache hit rate.
-- **[2] Last 30 days**: a bar chart with a dashed usual-day line and a day cursor,
+  context fill and roughly how many turns until the window is full; then today's
+  spend against a usual day, the burn per worked hour and today's cache hit rate.
+- **[2] Plans**: subscription meters, shown only when there is plan data. ChatGPT's
+  5-hour and weekly percent come from the latest Codex session; Claude Code records
+  none.
+- **[3] Last 30 days**: a bar chart with a dashed usual-day line and a day cursor,
   then the week, month and this month's pace against your usual.
-- **[3] Models** and **[4] Projects**: the spend split for the active range.
-- **[5] Worth a look**: a nearly full context, a plan about to run out, history a
+- **[4] Models** and **[5] Projects**: the spend split for the active range.
+- **[6] Worth a look**: a nearly full context, a plan about to run out, history a
   harness is about to delete, a cache hit drop, a month on pace well above the last,
   an unusually expensive session or day, or a model that took over this week.
 
-`j`/`k` move between cells, `1`-`5` jump to a panel, and `h`/`l` walk the chart's
-days or cross to the other tile column. The line under the tiles says what `Enter`
-opens; `Esc` from there comes back to Home. `L` resumes a session. `Esc` on Home goes
-on to the explorer below; `.` or `Home` brings Home back, and `!` chooses whether
-OpenTab starts on Home or in the explorer.
+When nothing in scope has a recorded cost (subscription usage) and `$` is off, Home
+shows API-equivalent estimates marked `~` instead of a screen of `$0.00`.
+
+`j`/`k` move between cells, `1`-`6` or `Tab` / `Shift-Tab` jump between panels, and
+`h`/`l` walk the chart's days or cross to the other tile column. The line under the
+tiles says what `Enter` opens; `Esc` from there comes back to Home. `L` resumes a
+session. `Esc` on Home goes on to the explorer below; `.` or `Home` brings Home back,
+and `!` chooses whether OpenTab starts on Home or in the explorer.
 
 The explorer has three levels. `Enter` drills in, `Esc` steps back out.
 

@@ -344,6 +344,9 @@ tr.nested td{padding-left:46px}
 #home[hidden]{display:none}
 .hm-panel{width:100%;max-width:1280px}
 .hm-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
+.hm-top{display:grid;grid-template-columns:1fr 340px;gap:12px}
+.hm-top.solo{grid-template-columns:1fr}
+@media (max-width:900px){.hm-top{grid-template-columns:1fr}}
 @media (max-width:900px){.hm-grid{grid-template-columns:1fr}}
 .hm-tile{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 14px 12px}
 .hm-tile h4{font-size:11.5px;text-transform:uppercase;letter-spacing:.12em;color:var(--ink2);margin:0 0 8px}
@@ -4340,7 +4343,7 @@ function renderTrends() {
 const HOME_DATA = DATA.home || { live: {}, plans: [], retention: [] };
 const HOME = { open: false, index: 0, day: 29, retHash: null };
 const H_WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-const H_PANELS = ['NOW', 'LAST 30 DAYS', 'MODELS', 'PROJECTS', 'WORTH A LOOK'];
+const H_PANELS = ['NOW', 'PLANS', 'LAST 30 DAYS', 'MODELS', 'PROJECTS', 'WORTH A LOOK'];
 const H_LIMITS = { liveMinutes: 20, sessionRatio: 3, sessionMinCost: 1, baselineMin: 0.25, minHistory: 5,
   ratioCap: 20, dayRatio: 2.5, shareJump: 0.25, modelMinCost: 1, paceRatio: 1.3 };
 const isoDay = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
@@ -4381,7 +4384,7 @@ function homePace(daily, today) {
   if (soFar <= 0 || dom < 3) return { pace: null, lastMonth: previous };
   return { pace: soFar / dom * daysInMonth(month), lastMonth: previous };
 }
-function homeOutliers(ws, costOf, daily, today, recentModels, earlierModels) {
+function homeOutliers(ws, costOf, daily, today, recentModels, earlierModels, cash = money) {
   const out = [];
   const weekStart = addDays(today, -6), historyStart = addDays(today, -36);
   const thisWeek = ws.filter(w => (w.date || '').slice(0, 10) >= weekStart);
@@ -4391,7 +4394,7 @@ function homeOutliers(ws, costOf, daily, today, recentModels, earlierModels) {
     const top = thisWeek.reduce((a, w) => costOf(w) > costOf(a) ? w : a);
     const typical = homeMedian(history), c = costOf(top);
     if (c >= H_LIMITS.sessionMinCost && typical > 0 && c >= H_LIMITS.sessionRatio * typical)
-      out.push({ kind: 'session', key: top.id, text: money(c) + ' session, ' + homeRatio(c, typical) + ' typical · ' + top.title });
+      out.push({ kind: 'session', key: top.id, text: cash(c) + ' session, ' + homeRatio(c, typical) + ' typical · ' + top.title });
   }
   const usualDays = [];
   for (let i = 7; i < 35; i++) { const v = daily.get(addDays(today, -i)) || 0; if (v > 0) usualDays.push(v); }
@@ -4401,7 +4404,7 @@ function homeOutliers(ws, costOf, daily, today, recentModels, earlierModels) {
     for (let i = 0; i < 7; i++) { const d = addDays(today, -i); if ((daily.get(d) || 0) > (daily.get(peak) || 0)) peak = d; }
     const c = daily.get(peak) || 0;
     if (usual > 0 && c >= H_LIMITS.dayRatio * usual)
-      out.push({ kind: 'day', key: peak, text: homeWeekday(peak) + ' ' + peak.slice(5) + ': ' + money(c) + ', ' + homeRatio(c, usual) + ' a usual day' });
+      out.push({ kind: 'day', key: peak, text: homeWeekday(peak) + ' ' + peak.slice(5) + ': ' + cash(c) + ', ' + homeRatio(c, usual) + ' a usual day' });
   }
   const rt = recentModels.reduce((a, r) => a + r[1], 0), et = earlierModels.reduce((a, r) => a + r[1], 0);
   if (rt > 0 && et > 0) {
@@ -4416,9 +4419,9 @@ function homeOutliers(ws, costOf, daily, today, recentModels, earlierModels) {
   }
   return out;
 }
-function homeModelSplit(ws) {
+function homeModelSplit(ws, est = false) {
   const by = new Map();
-  for (const w of ws) for (const r of (DATA.models[w.id] || [])) by.set(r.model, (by.get(r.model) || 0) + mCost(r));
+  for (const w of ws) for (const r of (DATA.models[w.id] || [])) by.set(r.model, (by.get(r.model) || 0) + (est ? r.api : mCost(r)));
   return [...by].filter(r => r[1] > 0).sort((a, b) => b[1] - a[1]);
 }
 function homeCacheHit(ws, days) {
@@ -4429,8 +4432,15 @@ function homeCacheHit(ws, days) {
   }
   return { hit: prompt > 0 ? read / prompt : null, prompt };
 }
+// Subscription usage records $0: with `$` off, Home shows list-price estimates, marked ~.
+function homeEstimated(ws) {
+  if (META.demo || MODE === 'api') return false;
+  const api = ws.reduce((a, w) => a + (w.api || 0), 0), real = ws.reduce((a, w) => a + (w.real || 0), 0);
+  return api > 0 && real <= api * 0.01;
+}
 function homeDigest(ws, now) {
-  const costOf = cost, today = isoDay(now);
+  const est = homeEstimated(ws), today = isoDay(now);
+  const costOf = est ? (w => w.api) : cost, cash = est ? (v => '~' + money(v)) : money;
   const daily = homeDaily(ws, costOf);
   const win = homeWindows(daily, today);
   const { pace, lastMonth } = homePace(daily, today);
@@ -4458,16 +4468,18 @@ function homeDigest(ws, now) {
   if (cacheToday.hit != null && cachePrior.hit != null && cacheToday.prompt >= 200000 && cachePrior.hit - cacheToday.hit >= 0.15)
     alerts.push({ kind: 'day', key: today, text: 'cache hit ' + Math.round(cacheToday.hit * 100) + '% today, usually ' + Math.round(cachePrior.hit * 100) + '%' });
   if (pace != null && lastMonth > 0 && pace >= H_LIMITS.paceRatio * lastMonth)
-    alerts.push({ kind: 'trends', key: 'Monthly', text: 'on pace for ' + money(pace) + ' this month, ' + homeRatio(pace, lastMonth) + ' last month' });
+    alerts.push({ kind: 'trends', key: 'Monthly', text: 'on pace for ' + cash(pace) + ' this month, ' + homeRatio(pace, lastMonth) + ' last month' });
   const todays = ws.filter(w => (w.date || '').slice(0, 10) === today);
   const worked = todays.reduce((a, w) => a + (w.dur || 0), 0);
   return Object.assign(win, {
     today_: today, live, last: newest[0] || null, pace,
     burn: worked >= 60 ? todays.reduce((a, w) => a + costOf(w), 0) / (worked / 3600) : null,
     cacheHit: cacheToday.hit,
-    models: homeModelSplit(ws),
-    projects: projectRows(ws).map(r => [r.project, r.cost]).filter(r => r[1] > 0).sort((a, b) => b[1] - a[1]),
-    outliers: alerts.concat(homeOutliers(ws, costOf, daily, today, homeModelSplit(recent), homeModelSplit(earlier))),
+    est, cash,
+    models: homeModelSplit(ws, est),
+    projects: [...groupBy(ws, w => w.project)].map(([p, g]) => [p, g.reduce((a, w) => a + costOf(w), 0)])
+      .filter(r => r[1] > 0).sort((a, b) => b[1] - a[1]),
+    outliers: alerts.concat(homeOutliers(ws, costOf, daily, today, homeModelSplit(recent, est), homeModelSplit(earlier, est), cash)),
   });
 }
 function homeVersus(value, usual) {
@@ -4492,14 +4504,14 @@ function homeGo(cell) {
     const host = document.getElementById('home-hint');
     if (host) host.textContent = cell.key.startsWith('retention:')
       ? 'Keep Claude Code history: set "cleanupPeriodDays" in ~/.claude/settings.json'
-      : 'Subscription details live in the Plans overlay';
+      : "The plan's own 5-hour and weekly meters, as Codex last logged them";
   }
 }
 function renderHome() {
   const host = document.getElementById('home');
   if (!HOME.open) { host.hidden = true; host.textContent = ''; return; }
   host.hidden = false; host.textContent = '';
-  const now = new Date(), d = homeDigest(W, now);
+  const now = new Date(), d = homeDigest(W, now), cash = d.cash, costOf = d.est ? (w => w.api) : cost;
   const cells = [];
   const cell = (panel, kind, key, hint, ...kids) => {
     const i = cells.length;
@@ -4521,7 +4533,7 @@ function renderHome() {
         h('span', { class: 'hm-dot' }, '●'), h('span', { class: 'hm-title' }, w.title),
         h('span', { class: 'hm-dim' }, (lv.model || '').split('/').pop()),
         h('span', { class: 'hm-dim' }, lv.turns ? lv.turns + ' turns' : ''),
-        h('span', { class: 'hm-num' }, money(cost(w))),
+        h('span', { class: 'hm-num' }, cash(costOf(w))),
         h('span', { class: 'hm-ctx' }, 'ctx ', ctx == null ? '—' : [homeMeter(ctx, ctx >= 0.8 ? 'hot' : ''), ' ' + Math.round(ctx * 100) + '% ' + (lv.trend || '')]),
         h('span', { class: 'hm-dim' }, lv.turnsLeft === 0 ? 'full now' : lv.turnsLeft != null ? 'full ~' + lv.turnsLeft + 't' : ''),
         h('span', { class: 'hm-dim' }, relAge((w.last || w.date || '').replace(' ', 'T')))));
@@ -4529,20 +4541,13 @@ function renderHome() {
   } else if (d.last) {
     nowRows.push(cell(1, 'session', d.last.id, 'Enter opens the session · ' + d.last.title,
       h('span', { class: 'hm-dim' }, 'Nothing running · last:'), h('span', { class: 'hm-title' }, d.last.title),
-      h('span', { class: 'hm-num' }, money(cost(d.last))), h('span', { class: 'hm-dim' }, relAge((d.last.last || d.last.date || '').replace(' ', 'T')))));
-  }
-  for (const p of HOME_DATA.plans) {
-    nowRows.push(h('div', { class: 'hm-plan' }, h('b', null, p.name),
-      'week ', p.week == null ? (p.week_reset === 'reset' ? 'reset' : '—') : [homeMeter(p.week / 100, p.week >= 100 ? 'hot' : p.week >= 80 ? 'warn' : ''), ' ' + (p.week_approx ? '~' : '') + Math.round(p.week) + '%'],
-      p.week_reset && p.week_reset !== 'reset' ? h('span', { class: 'hm-dim' }, 'resets ' + p.week_reset) : null,
-      p.short != null ? h('span', { class: 'hm-dim' }, '5h ' + Math.round(p.short) + '%' + (p.short_reset ? ' (' + p.short_reset + ')' : '')) : null,
-      p.runs_out ? h('span', { class: 'hm-alert' }, 'runs out ' + p.runs_out) : null));
+      h('span', { class: 'hm-num' }, cash(costOf(d.last))), h('span', { class: 'hm-dim' }, relAge((d.last.last || d.last.date || '').replace(' ', 'T')))));
   }
   const frac = d.usualDay ? d.today / d.usualDay : 0;
   nowRows.push(cell(1, 'day', d.today_, 'Enter opens today in the explorer',
-    h('span', null, 'today'), h('span', { class: 'hm-num' }, money(d.today)), homeMeter(Math.min(frac, 1), frac > 1.5 ? 'hot' : ''),
+    h('span', null, 'today'), h('span', { class: 'hm-num' }, cash(d.today)), homeMeter(Math.min(frac, 1), frac > 1.5 ? 'hot' : ''),
     h('span', { class: 'hm-dim' }, d.usualDay ? Math.round(frac * 100) + '% of a usual day' : 'building your baseline…'),
-    h('span', { class: 'hm-dim' }, d.burn != null ? 'burn ' + money(d.burn) + '/worked h' : 'burn —'),
+    h('span', { class: 'hm-dim' }, d.burn != null ? 'burn ' + cash(d.burn) + '/worked h' : 'burn —'),
     h('span', { class: 'hm-dim' }, d.cacheHit != null ? 'cache hit ' + Math.round(d.cacheHit * 100) + '%' : 'cache hit —')));
   // [2] LAST 30 DAYS
   const peak = Math.max(0, ...d.spark);
@@ -4551,41 +4556,54 @@ function renderHome() {
     const day = addDays(d.today_, i - 29);
     const b = h('i', { class: i === HOME.day ? 'on' : null, style: 'height:' + (peak > 0 ? Math.max(v > 0 ? 2 : 0, v / peak * 100) : 0) + '%',
       onclick: e => { e.stopPropagation(); HOME.day = i; renderHome(); } });
-    bindTip(b, homeWeekday(day) + ' ' + day + '\n' + money(v));
+    bindTip(b, homeWeekday(day) + ' ' + day + '\n' + cash(v));
     return b;
   }));
   if (d.usualDay && peak > 0) bars.appendChild(h('u', { style: 'bottom:' + Math.min(100, d.usualDay / peak * 100) + '%' }));
   const dayIso = addDays(d.today_, HOME.day - 29), dayVal = d.spark[HOME.day];
   const chartRows = [bars, h('div', { class: 'hm-axis' }, h('span', null, addDays(d.today_, -29).slice(5)), h('span', null, 'today')),
-    cell(2, 'day', dayIso, 'Enter opens ' + dayIso + ' in the explorer · h/l walk the days',
-      h('span', { class: 'hm-sel' }, homeWeekday(dayIso) + ' ' + dayIso.slice(5)), h('span', { class: 'hm-num' }, money(dayVal)),
+    cell(3, 'day', dayIso, 'Enter opens ' + dayIso + ' in the explorer · h/l walk the days',
+      h('span', { class: 'hm-sel' }, homeWeekday(dayIso) + ' ' + dayIso.slice(5)), h('span', { class: 'hm-num' }, cash(dayVal)),
       h('span', { class: 'hm-dim' }, d.usualDay ? homeVersus(dayVal, d.usualDay) : '')),
-    cell(2, 'trends', 'Weekly', 'Enter opens Trends · Weekly', h('span', null, 'week'), h('span', { class: 'hm-num' }, money(d.week)), h('span', { class: 'hm-dim' }, homeVersus(d.week, d.usualWeek))),
-    cell(2, 'trends', 'Daily', 'Enter opens Trends · Daily', h('span', null, 'month'), h('span', { class: 'hm-num' }, money(d.month)), h('span', { class: 'hm-dim' }, homeVersus(d.month, d.usualMonth)))];
-  if (d.pace != null) chartRows.push(cell(2, 'trends', 'Monthly', 'Enter opens Trends · Monthly', h('span', null, 'pace'), h('span', { class: 'hm-num' }, money(d.pace)), h('span', { class: 'hm-dim' }, 'this month at today\'s rate')));
+    cell(3, 'trends', 'Weekly', 'Enter opens Trends · Weekly', h('span', null, 'week'), h('span', { class: 'hm-num' }, cash(d.week)), h('span', { class: 'hm-dim' }, homeVersus(d.week, d.usualWeek))),
+    cell(3, 'trends', 'Daily', 'Enter opens Trends · Daily', h('span', null, 'month'), h('span', { class: 'hm-num' }, cash(d.month)), h('span', { class: 'hm-dim' }, homeVersus(d.month, d.usualMonth)))];
+  if (d.pace != null) chartRows.push(cell(3, 'trends', 'Monthly', 'Enter opens Trends · Monthly', h('span', null, 'pace'), h('span', { class: 'hm-num' }, cash(d.pace)), h('span', { class: 'hm-dim' }, 'this month at today\'s rate')));
   // [3] MODELS / [4] PROJECTS
   const split = (panel, kind, rows, label, hint) => {
     const total = rows.reduce((a, r) => a + r[1], 0), top = rows.length ? rows[0][1] : 0;
     if (!rows.length) return [h('div', { class: 'hm-dim' }, 'Nothing priced yet.')];
     return rows.slice(0, 8).map(([key, c]) => cell(panel, kind, key, hint + ' · ' + label(key),
       h('span', { class: 'hm-name' }, label(key)), homeMeter(c / top), h('span', { class: 'hm-dim' }, Math.round(c / total * 100) + '%'),
-      h('span', { class: 'hm-num' }, money(c))));
+      h('span', { class: 'hm-num' }, cash(c))));
   };
   // [5] WORTH A LOOK
-  const look = d.outliers.length ? d.outliers.slice(0, 6).map(o => cell(5, o.kind, o.key,
+  const look = d.outliers.length ? d.outliers.slice(0, 6).map(o => cell(6, o.kind, o.key,
     { session: 'Enter opens the session', day: 'Enter opens that day in the explorer', model: 'Enter opens Trends · Models',
       trends: 'Enter opens Trends · ' + o.key, note: 'Enter explains how to fix it' }[o.kind] || '',
     h('span', { class: 'hm-alert' }, '!'), h('span', null, o.text))) : [h('div', { class: 'hm-dim' }, 'Nothing unusual this week.')];
   const panel = h('div', { class: 'hm-panel' },
     h('div', { class: 'tr-head' }, h('h3', null, 'Home · ' + rangeLabel()),
-      h('span', { class: 'tr-note' }, 'j/k move · h/l days & columns · 1-5 / tab panels · enter open · esc explorer'),
+      h('span', { class: 'tr-note' }, 'j/k move · h/l days & columns · 1-6 / tab panels · enter open · esc explorer'),
       h('button', { class: 'tr-close', onclick: closeHome }, 'esc ✕')),
-    tile(1, 'NOW', ...nowRows),
+    h('div', { class: 'hm-top' + (HOME_DATA.plans.length ? '' : ' solo') },
+      tile(1, d.est ? 'NOW · ~ API-equivalent estimates' : 'NOW', ...nowRows),
+      HOME_DATA.plans.length ? tile(2, 'PLANS', ...HOME_DATA.plans.flatMap(p => [
+        cell(2, 'note', 'plan', 'Enter explains where these meters come from',
+          h('b', null, ((p.vendor && p.vendor !== p.name ? p.vendor + ' ' : '') + p.name)),
+          h('span', { class: 'hm-dim' }, p.observed ? 'read ' + p.observed + ' ago' : '')),
+        ...[['5h', p.short, false, p.short_reset], ['week', p.week, p.week_approx, p.week_reset]].map(([label, pct, approx, reset]) =>
+          h('div', { class: 'hm-plan' }, h('span', { class: 'hm-dim' }, label),
+            pct == null ? h('span', { class: 'hm-dim' }, reset === 'reset' ? 'reset' : '—')
+              : [homeMeter(pct / 100, pct >= 100 ? 'hot' : pct >= 80 ? 'warn' : ''),
+                 h('span', { class: 'hm-num' }, (approx ? '~' : '') + Math.round(pct) + '%'),
+                 h('span', { class: 'hm-dim' }, reset)])),
+        p.runs_out ? h('div', { class: 'hm-plan' }, h('span', { class: 'hm-alert' }, 'runs out ' + p.runs_out)) : null,
+      ])) : null),
     h('div', { class: 'hm-grid' },
-      tile(2, 'LAST 30 DAYS' + (peak > 0 ? ' · peak ' + money(peak) : ''), ...chartRows),
-      tile(3, 'MODELS · ' + rangeLabel(), ...split(3, 'model', d.models, k => k.split('/').pop(), 'Enter opens Trends · Models')),
-      tile(4, 'PROJECTS · ' + rangeLabel(), ...split(4, 'project', d.projects, k => projName(k), 'Enter opens Trends · Projects')),
-      tile(5, 'WORTH A LOOK', ...look)),
+      tile(3, 'LAST 30 DAYS' + (peak > 0 ? ' · peak ' + cash(peak) : ''), ...chartRows),
+      tile(4, 'MODELS · ' + rangeLabel(), ...split(4, 'model', d.models, k => k.split('/').pop(), 'Enter opens Trends · Models')),
+      tile(5, 'PROJECTS · ' + rangeLabel(), ...split(5, 'project', d.projects, k => projName(k), 'Enter opens Trends · Projects')),
+      tile(6, 'WORTH A LOOK', ...look)),
     h('div', { id: 'home-hint', class: 'hm-hint' }));
   panel.addEventListener('click', e => e.stopPropagation());
   host.appendChild(panel);
@@ -4621,9 +4639,9 @@ function homeKey(e) {
   else if (e.key === 'k' || e.key === 'ArrowUp') { HOME.index--; paintHomeCursor(); }
   else if (e.key === 'h' || e.key === 'ArrowLeft' || e.key === 'l' || e.key === 'ArrowRight') {
     const step = (e.key === 'h' || e.key === 'ArrowLeft') ? -1 : 1;
-    if (cur && cur.panel === 2 && cur.kind === 'day' && HOME.day + step >= 0 && HOME.day + step <= 29) { HOME.day += step; renderHome(); }
+    if (cur && cur.panel === 3 && cur.kind === 'day' && HOME.day + step >= 0 && HOME.day + step <= 29) { HOME.day += step; renderHome(); }
     else homeHop(step > 0);
-  } else if (/^[1-5]$/.test(e.key)) {
+  } else if (/^[1-6]$/.test(e.key)) {
     const i = cells.findIndex(c => c.panel === +e.key);
     if (i >= 0) { HOME.index = i; paintHomeCursor(); }
   } else if (e.key === 'Tab') {

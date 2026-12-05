@@ -308,9 +308,9 @@ def _ranked_trend(app: App) -> bool:
 
 
 def _home_panel_keys(app: App) -> str:
-    labels = [app.keymap.label("home", f"panel_{i}") for i in range(1, 6)]
-    if all(labels) and labels == [str(i) for i in range(1, 6)]:
-        return "1-5"
+    labels = [app.keymap.label("home", f"panel_{i}") for i in range(1, 7)]
+    if all(labels) and labels == [str(i) for i in range(1, 7)]:
+        return "1-6"
     return "/".join(label for label in labels if label)
 
 
@@ -1174,7 +1174,16 @@ KEYS: tuple[Key, ...] = (
     Key(
         id="home-panels",
         ctx="home",
-        actions=("panel_1", "panel_2", "panel_3", "panel_4", "panel_5", "next_panel", "prev_panel"),
+        actions=(
+            "panel_1",
+            "panel_2",
+            "panel_3",
+            "panel_4",
+            "panel_5",
+            "panel_6",
+            "next_panel",
+            "prev_panel",
+        ),
         summary="jump to a panel by its number; Tab / Shift-Tab step through them",
         section="here",
         when=in_home,
