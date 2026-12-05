@@ -39,7 +39,9 @@ panel fills the screen, and `+` or `Esc` goes back to the grid on the same cell.
   `▲` each message you sent, `●` a session still running. `Enter` on a lane opens the
   session. Lanes fill in shortly after Home appears.
 - **Last 30 days**: a bar chart with a dashed usual-day line and a day cursor,
-  then the week, month and this month's pace against your usual.
+  then the week, month and this month's pace against your usual. A scale on the right
+  names the peak and the usual day, the cursor's bar carries its rounded value, and
+  once every bar has room (a wide row, or maximised with `+`) each one does.
 - **Models** and **Projects**: the spend split for the active range.
 - **Worth a look**: a nearly full context, a plan about to run out, history a
   harness is about to delete, a cache hit drop, a month on pace well above the last,

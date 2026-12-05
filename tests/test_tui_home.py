@@ -1146,3 +1146,30 @@ def test_plus_maximises_the_selected_panel_and_esc_or_plus_restores_it():
     app.handle_key(None, ord("+"))
     app.handle_key(None, ord("e"))  # the picker edits, and previews, the grid
     assert app.home_zoom is None and app.home_widget_menu
+
+
+def test_the_chart_reads_against_a_scale_and_labels_bars_that_fit():
+    cm = home_views.compact_money
+    assert [cm(v) for v in (0, 0.4, 7.2, 705.4, 1234, 12345)] == [
+        "0",
+        ".4",
+        "7",
+        "705",
+        "1.2k",
+        "12k",
+    ]
+    assert cm(1234, 3) == "1k"  # a narrow bar takes the shorter form
+    spark = tuple(float(v) for v in [12, 40, 3, 88, 0] * 5 + [25, 31, 140, 705, 60])
+    c = _cockpit(spark=spark, usual_day=120.0, chart_day=27)
+
+    def chart(width):
+        lines = home_views.home_layout(c, width, widgets=[("days", "full")]).lines
+        top = next(i for i, line in enumerate(lines) if "LAST 30 DAYS" in line)
+        return lines[top + 1 : top + 1 + home_views.CHART_ROWS]
+
+    small = chart(80)
+    assert small[0].rstrip(" ┃").endswith("$705")  # the peak tops the scale
+    assert any(line.rstrip(" ┃").endswith("$120") for line in small)  # the usual line
+    assert "140" in "".join(small) and "88" not in "".join(small)  # only the cursor's bar
+    wide = "".join(chart(200))
+    assert all(f" {v} " in wide for v in ("12", "40", "88", "140", "705"))  # every bar
