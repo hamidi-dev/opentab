@@ -1209,12 +1209,12 @@ KEYS: tuple[Key, ...] = (
         when=in_home,
     ),
     Key(
-        id="home-claude",
+        id="home-limits",
         ctx="home",
-        actions=("claude_usage",),
-        summary=lambda app: "stop reading Claude's limits"
-        if app.claude_usage_on()
-        else "show Claude's limits (asks first)",
+        actions=("plan_limits",),
+        summary=lambda app: "stop reading live plan limits"
+        if app.usage_logins() and all(app.usage_on(p) for p in app.usage_logins())
+        else "show live plan limits (asks first)",
         section="here",
         when=in_home,
     ),

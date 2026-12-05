@@ -526,57 +526,83 @@ def test_home_reloads_quietly_on_idle_ticks_and_backs_off_when_slow():
     assert app._input_timeout_ms() == app.HOME_TICK_MS
 
 
-def _claude_app(choice=None):
+def _limits_app(logins=None, **choices):
+    from opentab.persistence import state
+
     app = _home_app()
     app.args.no_state = False
-    app.allow_claude_usage_prompt = True
-    app._claude_tier = "claude_pro"
-    app._claude_usage_on = None
-    if choice:
-        ot.persistence.state.update_claude_usage(choice)
+    app.allow_usage_prompt = True
+    app._usage_logins = {"claude": "claude_pro"} if logins is None else logins
+    for provider, choice in choices.items():
+        state.update_usage(choice, (provider,))
+    app._usage_choices = None
     return app
 
 
-def test_home_asks_a_claude_subscriber_once_and_later_snoozes():
+def test_home_asks_each_unanswered_login_once_and_later_snoozes():
     from opentab.persistence import state
 
-    state.update_claude_usage("later", now=0)  # an expired snooze: due again
-    app = _claude_app()
-    app.maybe_prompt_claude_usage()
-    assert app.claude_usage_prompt
-    assert "Show Claude's limits?" in _draw(app) and "Remind me later" in _draw(app)
+    state.update_usage("later", (), now=0)  # an expired snooze: due again
+    app = _limits_app({"claude": "claude_pro", "codex": "plus"}, claude="on")
+    app.maybe_prompt_plan_limits()
+    assert app.usage_prompt == ("codex",)  # Claude was already answered
+    text = _draw(app)
+    assert "Show your plan limits?" in text and "Remind me later" in text
+    assert "ChatGPT · Codex's login" in text and "Claude Code's login" not in text
     app.handle_key(None, ord("x"))  # a stray key never answers a credential opt-in
-    assert app.claude_usage_prompt
+    assert app.usage_prompt
     app.handle_key(None, 27)  # Esc = remind me later
-    assert not app.claude_usage_prompt and state.read_claude_usage() is None
-    assert not state.claude_usage_ask_due()
-    app.maybe_prompt_claude_usage()
-    assert not app.claude_usage_prompt  # once per run, and snoozed anyway
+    assert not app.usage_prompt and state.read_usage_choices()["codex"] is None
+    assert not state.usage_ask_due()
+    app.maybe_prompt_plan_limits()
+    assert not app.usage_prompt  # once per run, and snoozed anyway
 
 
-def test_turning_claude_limits_on_reads_in_the_background_and_a_turns_them_off():
+def test_turning_limits_on_reads_in_the_background_and_a_turns_them_off():
     from opentab.persistence import state
 
-    state.update_claude_usage("later", now=0)
-    app = _claude_app()
+    app = _limits_app({"claude": "claude_pro", "codex": "plus"}, claude="off", codex="off")
     assert "a shows its limits" in _draw(app)
     app.handle_key(None, ord("a"))
-    assert app.claude_usage_prompt
+    assert app.usage_prompt == ("claude", "codex")
     calls = []
-    with patch("opentab.api.claude_usage.refresh", lambda: calls.append(1)), patch(
-        "opentab.api.claude_usage.due", lambda **_k: True
+    with patch("opentab.api.claude_usage.refresh", lambda: calls.append("claude")), patch(
+        "opentab.api.codex_usage.refresh", lambda: calls.append("codex")
+    ), patch("opentab.api.claude_usage.due", lambda **_k: True), patch(
+        "opentab.api.codex_usage.due", lambda **_k: True
     ):
         app.handle_key(None, ord("y"))
-        app._claude_job.join(2)
-        app._claude_job_poll()
-    assert calls == [1] and state.read_claude_usage() is True and app._claude_job is None
+        app._usage_job.join(2)
+        app._usage_job_poll()
+    assert calls == ["claude", "codex"] and app._usage_job is None
+    assert state.read_usage_choices() == {"claude": True, "codex": True}
     app.handle_key(None, ord("a"))
-    assert state.read_claude_usage() is False and not app.claude_usage_prompt
+    assert state.read_usage_choices() == {"claude": False, "codex": False}
+    assert not app.usage_prompt
 
 
-def test_claude_limits_never_fetch_in_demo_or_when_off():
-    app = _claude_app("off")
+def test_limits_never_fetch_when_off_and_show_a_line_to_turn_them_on():
+    app = _limits_app(claude="off")
     with patch("opentab.api.claude_usage.refresh", side_effect=AssertionError):
-        app.refresh_claude_usage(manual=True)
+        app.refresh_plan_limits(manual=True)
         app._home_tick()
-    assert app._claude_job is None and "a shows its limits" in _draw(app)
+    assert app._usage_job is None and "Claude  a shows its limits" in _draw(app)
+
+
+def test_the_newer_chatgpt_reading_wins_between_rollout_and_endpoint():
+    app = _limits_app({})
+    app.args.codex_dir = "/nowhere"
+    rollout = {
+        "vendor": "ChatGPT",
+        "tier": "plus",
+        "limits": [],
+        "observed_at": "2026-06-20T10:00:00Z",
+    }
+    endpoint = {"vendor": "ChatGPT", "tier": "plus", "limits": [], "observed_at": 1781953200.0}
+    with patch(
+        "opentab.stores.codex.latest_codex_rate_limits", lambda _d: {"plans": [rollout]}
+    ), patch("opentab.persistence.plan_readings.latest_codex_reading", lambda: endpoint), patch(
+        "opentab.persistence.plan_readings.latest_claude_reading", lambda: None
+    ):
+        app._home_plans_cache = None
+        assert app.home_plans_report()["plans"] == [endpoint]  # 11:00Z beats 10:00Z

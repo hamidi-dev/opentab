@@ -127,9 +127,9 @@ class Cockpit:
     pace: float | None = None  # this calendar month at its current pace
     chart_day: int = CHART_DAYS - 1  # the chart cursor, 0 = 29 days ago
     estimated: bool = False  # dollars are API-equivalent estimates, not recorded spend
-    # A Claude line in PLANS without meters: how to turn the endpoint on, or what it
-    # is doing ("reading…", an error). Empty hides it.
-    claude_note: str = ""
+    # (vendor, note) lines in PLANS for a plan without meters: how to turn its live
+    # limits on, or what the read is doing ("reading…", an error).
+    plan_notes: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -315,6 +315,9 @@ def _epoch(value) -> float | None:
             dt = dt.replace(tzinfo=timezone.utc)
         return dt.timestamp()
     return None
+
+
+reading_epoch = _epoch  # a plan reading's observed_at (ISO or epoch) as an epoch
 
 
 def _until(epoch: float | None, now: float) -> str:
@@ -717,17 +720,17 @@ def _chart(
 
 
 def _plans_tile(
-    plans: Sequence[PlanGauge], width: int, open_key: str, claude_note: str = ""
+    plans: Sequence[PlanGauge], width: int, open_key: str, notes: Sequence[tuple[str, str]] = ()
 ) -> _Tile:
     """[2] PLANS: each subscription's 5-hour and weekly meter, stacked."""
     tile = _Tile(2, width)
     gauge = max(8, tile.inner - 20)
-    if claude_note:
-        text = f"Claude  {claude_note}"
+    for vendor, note in notes:
+        text = f"{vendor}  {note}"
         tile.add(
             text,
-            ("note", "plan:Claude:usage", f"{open_key} sets up Claude's limits"),
-            spans=[(0, 6, "title"), (8, len(text) - 8, "dim")],
+            ("note", f"plan:{vendor}:usage", f"{open_key} sets up {vendor}'s live limits"),
+            spans=[(0, len(vendor), "title"), (len(vendor) + 2, len(note), "dim")],
         )
     for plan in plans:
         heading = plan.label
@@ -815,7 +818,7 @@ def _layout(
             boxes.append(Box(tile.panel, base, base + height - 1, x0, x0 + tile.width - 1))
 
     # [1] NOW: running sessions and today, with [2] PLANS beside it when there are plans.
-    plans_w = PLANS_WIDTH if (c.plans or c.claude_note) and width >= TWO_COLUMNS_MIN else 0
+    plans_w = PLANS_WIDTH if (c.plans or c.plan_notes) and width >= TWO_COLUMNS_MIN else 0
     now_title = "NOW · ~ API-equivalent estimates" if c.estimated else None
     now = _Tile(1, width - plans_w if plans_w else width, now_title)
     launch = keys.get("launch", "")
@@ -898,8 +901,8 @@ def _layout(
         spans=[(display_width(head), gauge_w, today_role)],
     )
     plans = (
-        _plans_tile(c.plans, plans_w or width, open_key, c.claude_note)
-        if c.plans or c.claude_note
+        _plans_tile(c.plans, plans_w or width, open_key, c.plan_notes)
+        if c.plans or c.plan_notes
         else None
     )
     if plans is not None and plans_w:
