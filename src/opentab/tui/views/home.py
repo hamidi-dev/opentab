@@ -418,6 +418,7 @@ class Cockpit:
     machines: tuple[HomeMachine, ...] = ()
     calendar: tuple[float, ...] = ()  # daily spend from a Monday CALENDAR_WEEKS back to today
     calendar_back: int = 0  # the calendar cursor, in days before today
+    calendar_levels: int = HEAT_LEVELS  # shades in the calendar, shared with Trends · Calendar
     focus: str = ""  # the grid stepped into with Enter ("calendar", "chart"): arrows move it
     harnesses: tuple[tuple[str, float], ...] = ()
     tokens: tuple[TokenWindow, ...] | None = None  # None until the model scan ran
@@ -451,7 +452,7 @@ class Span:
     line: int
     column: int
     length: int
-    role: str  # "bar", "title", "dim", "alert", "warn", "sel", "pick", "heat1".."heat4"
+    role: str  # "bar", "title", "dim", "alert", "warn", "sel", "pick", "heat1".., "cal1"..
 
 
 @dataclass(frozen=True)
@@ -1657,17 +1658,27 @@ def _machines_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
 
 
 def _heat_cells(
-    values: Sequence[float | None], peak: float, pitch: int, glyphs: Mapping[str, str]
+    values: Sequence[float | None],
+    peak: float,
+    pitch: int,
+    glyphs: Mapping[str, str],
+    levels: int = HEAT_LEVELS,
+    role: str = "heat",
 ) -> list[tuple[str, str]]:
-    """One heat glyph per value, `pitch` cells apart; None (a future day) stays blank."""
+    """One heat glyph per value, `pitch` cells apart; None (a future day) stays blank.
+
+    Roles are f"{role}{level}": "heat" levels are out of HEAT_LEVELS, "cal" ones out of
+    the calendar's own shade count (the renderer maps each onto the heat ramp).
+    """
     ramp = glyphs.get("heat", HEAVY_GLYPHS["heat"])
     cells: list[tuple[str, str]] = []
     for v in values:
         if v is None:
             cells.append((" ", ""))
         else:
-            level = heat_level(v, peak, HEAT_LEVELS)
-            cells.append((ramp[level], f"heat{level}" if level else "dim"))
+            level = heat_level(v, peak, levels)
+            glyph = ramp[-(-level * (len(ramp) - 1) // levels)]  # the glyph ramp has 4 steps
+            cells.append((glyph, f"{role}{level}" if level else "dim"))
         cells.extend([(" ", "")] * (pitch - 1))
     return cells
 
@@ -1705,7 +1716,7 @@ def _calendar_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
     cursor = max(0, len(values) - 1 - max(0, c.calendar_back))
     for day in range(7):
         row = [values[w * 7 + day] if w * 7 + day < len(values) else None for w in range(weeks)]
-        cells = _heat_cells(row, peak, pitch, ctx.glyphs)
+        cells = _heat_cells(row, peak, pitch, ctx.glyphs, c.calendar_levels, "cal")
         # The label, then a one-cell gutter that holds a cursor's "[" in the first week.
         cells = [(" ", ""), *cells]
         if cursor % 7 == day:
@@ -1743,7 +1754,11 @@ def _calendar_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
             for k, what in ((ctx.keys.get("days", ""), "weeks"), (ctx.keys.get("rows", ""), "days"))
             if k
         )
-        hint = f"{moves} · {open_key} opens {picked.isoformat()} · {ctx.keys.get('back', 'Esc')} leaves the grid"
+        shades = ctx.keys.get("shades", "")
+        hint = f"{moves} · {open_key} opens {picked.isoformat()}"
+        if shades:
+            hint += f" · {shades} shades ({c.calendar_levels})"
+        hint += f" · {ctx.keys.get('back', 'Esc')} leaves the grid"
     else:
         hint = f"{open_key} steps into the grid to pick a day"
     tile.add(

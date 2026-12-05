@@ -62,8 +62,9 @@ look at fixed windows ending today, whatever the date range:
 - **Calendar** (full width): the last 53 weeks of daily spend as a heat grid, Monday at
   the top, with the total, active days and the busiest day. A narrow tile drops the
   oldest weeks first. The line under the grid names the picked day: `Enter` there steps
-  into the grid, where `h`/`l` move a week, `j`/`k` a day, `Enter` opens the day in the
-  explorer and `Esc` steps back out. A click on a cell steps in at that day; a
+  into the grid, where `h`/`l` move a week, `j`/`k` a day, `+`/`-` add or remove shades
+  (the same setting as Trends · Calendar), `Enter` opens the day in the explorer and
+  `Esc` steps back out. Outside the grid, `+` maximises as on every panel. A click on a cell steps in at that day; a
   double-click opens it. The lines below open Trends · Calendar and the busiest day.
 - **Harnesses** (⅓ width): the spend split by harness for the active range. `Enter`
   opens that harness's sessions in Trends · Harnesses. With one harness in scope it

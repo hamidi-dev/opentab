@@ -7106,10 +7106,17 @@ class Renderer:
             "sel": curses.color_pair(7) | curses.A_BOLD,
             "pick": curses.color_pair(2) | curses.A_BOLD,  # the chart cursor's bar
         }
+        # Home's calendar changes its shade count with +/- in its grid: re-init the ramp's
+        # colour pairs then, as Trends · Calendar does on each frame it draws.
+        if getattr(self, "_home_heat_levels", None) != self.cal_levels:
+            self._sync_heat_palette()
+            self._home_heat_levels = self.cal_levels
         # Home's heat panels use four shades on the calendar's colour ramp.
         for level in range(1, home_views.HEAT_LEVELS + 1):
             scaled = max(1, -(-level * self.cal_levels // home_views.HEAT_LEVELS))
             roles[f"heat{level}"] = self._heat_cell(scaled, self.cal_levels)[1]
+        for level in range(1, self.cal_levels + 1):  # the calendar's own shade count
+            roles[f"cal{level}"] = self._heat_cell(level, self.cal_levels)[1]
         if sel is not None and sel.hint:
             self.write(stdscr, hint_y, 1, "› " + shorten(sel.hint, width - 4), curses.color_pair(4))
         frame_chars = set("┏┓┗┛━┃+|")

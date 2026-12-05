@@ -1838,3 +1838,26 @@ def test_calendar_cursor_is_bracketed_and_brighter_once_stepped_in():
     outside = cursor_spans("")
     assert "dim" in outside and not {"sel", "pick"} & outside  # dim brackets, the cell its heat
     assert cursor_spans("calendar") == {"pick"}  # inside: the bold pick colour
+
+
+def test_plus_minus_shade_the_calendar_inside_its_grid_and_plus_maximises_outside():
+    from opentab.presentation.heatmap import HEAT_MAX_LEVELS, HEAT_MIN_LEVELS
+
+    app = _home_app()
+    app.home_widgets = [{"widget": "calendar", "show": True, "size": "full"}]
+    _draw(app, 50, 130)
+    app.home_index = next(i for i, it in enumerate(app.home_items()) if it.kind == "calday")
+    app.handle_key(None, 10)  # into the grid
+    start = app.cal_levels
+    app.handle_key(None, ord("+"))
+    assert app.cal_levels == min(HEAT_MAX_LEVELS, start + 1) and app.home_zoom is None
+    assert f"shades ({app.cal_levels})" in app.home_selected().hint
+    for _ in range(20):
+        app.handle_key(None, ord("-"))
+    assert app.cal_levels == HEAT_MIN_LEVELS
+    layout = app.home_layout(130, 50)
+    levels = {int(sp.role[3:]) for sp in layout.spans if sp.role.startswith("cal")}
+    assert levels and max(levels) <= HEAT_MIN_LEVELS  # cells drawn on the new shade count
+    app.handle_key(None, 27)  # out of the grid
+    app.handle_key(None, ord("+"))
+    assert app.home_zoom == "calendar" and app.cal_levels == HEAT_MIN_LEVELS
