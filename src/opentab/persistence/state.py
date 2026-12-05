@@ -139,6 +139,52 @@ def update_star_request(
         return action == "launch" and request["launches"] >= 3 and now >= remind_after, ""
 
 
+CLAUDE_USAGE_KEY = "claude_usage_api"
+CLAUDE_USAGE_ASK_KEY = "claude_usage_ask_after"
+CLAUDE_USAGE_SNOOZE = 7 * 24 * 60 * 60
+
+
+def read_claude_usage(path: str | None = None) -> bool | None:
+    """The saved choice for the Claude usage endpoint: True, False, or None (not asked)."""
+    data, readable = read_state(path or state_path())
+    value = data.get(CLAUDE_USAGE_KEY) if readable else None
+    return value if isinstance(value, bool) else None
+
+
+def claude_usage_ask_due(path: str | None = None, *, now: float | None = None) -> bool:
+    """Whether the opt-in may be offered: never answered and not snoozed."""
+    data, readable = read_state(path or state_path())
+    if not readable or isinstance(data.get(CLAUDE_USAGE_KEY), bool):
+        return False
+    after = data.get(CLAUDE_USAGE_ASK_KEY, 0)
+    if type(after) not in (int, float) or not math.isfinite(after):
+        after = 0
+    return (time.time() if now is None else now) >= after
+
+
+def update_claude_usage(choice: str, path: str | None = None, *, now: float | None = None) -> str:
+    """Record "on", "off" or "later" under the state lock; returns an error word, or "".
+
+    Only an explicit user action calls this, never the exit-time save or MCP, because
+    "on" lets OpenTab use Claude Code's login.
+    """
+    if choice not in ("on", "off", "later"):
+        return "invalid operation"
+    now = time.time() if now is None else now
+    path = path or state_path()
+    with _locked(path):
+        data, readable = read_state(path)
+        if not readable:
+            return "unreadable"
+        if choice == "later":
+            data.pop(CLAUDE_USAGE_KEY, None)
+            data[CLAUDE_USAGE_ASK_KEY] = now + CLAUDE_USAGE_SNOOZE
+        else:
+            data[CLAUDE_USAGE_KEY] = choice == "on"
+            data.pop(CLAUDE_USAGE_ASK_KEY, None)
+        return "" if _write_state(data, path) else "unwritable"
+
+
 def _write_state(data: dict, path: str) -> bool:
     tmp = ""
     try:

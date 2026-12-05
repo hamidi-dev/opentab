@@ -524,3 +524,59 @@ def test_home_reloads_quietly_on_idle_ticks_and_backs_off_when_slow():
     app._home_tick()
     assert app._home_refresh_every == app.HOME_REFRESH_SLOW_S
     assert app._input_timeout_ms() == app.HOME_TICK_MS
+
+
+def _claude_app(choice=None):
+    app = _home_app()
+    app.args.no_state = False
+    app.allow_claude_usage_prompt = True
+    app._claude_tier = "claude_pro"
+    app._claude_usage_on = None
+    if choice:
+        ot.persistence.state.update_claude_usage(choice)
+    return app
+
+
+def test_home_asks_a_claude_subscriber_once_and_later_snoozes():
+    from opentab.persistence import state
+
+    state.update_claude_usage("later", now=0)  # an expired snooze: due again
+    app = _claude_app()
+    app.maybe_prompt_claude_usage()
+    assert app.claude_usage_prompt
+    assert "Show Claude's limits?" in _draw(app) and "Remind me later" in _draw(app)
+    app.handle_key(None, ord("x"))  # a stray key never answers a credential opt-in
+    assert app.claude_usage_prompt
+    app.handle_key(None, 27)  # Esc = remind me later
+    assert not app.claude_usage_prompt and state.read_claude_usage() is None
+    assert not state.claude_usage_ask_due()
+    app.maybe_prompt_claude_usage()
+    assert not app.claude_usage_prompt  # once per run, and snoozed anyway
+
+
+def test_turning_claude_limits_on_reads_in_the_background_and_a_turns_them_off():
+    from opentab.persistence import state
+
+    state.update_claude_usage("later", now=0)
+    app = _claude_app()
+    assert "a shows its limits" in _draw(app)
+    app.handle_key(None, ord("a"))
+    assert app.claude_usage_prompt
+    calls = []
+    with patch("opentab.api.claude_usage.refresh", lambda: calls.append(1)), patch(
+        "opentab.api.claude_usage.due", lambda **_k: True
+    ):
+        app.handle_key(None, ord("y"))
+        app._claude_job.join(2)
+        app._claude_job_poll()
+    assert calls == [1] and state.read_claude_usage() is True and app._claude_job is None
+    app.handle_key(None, ord("a"))
+    assert state.read_claude_usage() is False and not app.claude_usage_prompt
+
+
+def test_claude_limits_never_fetch_in_demo_or_when_off():
+    app = _claude_app("off")
+    with patch("opentab.api.claude_usage.refresh", side_effect=AssertionError):
+        app.refresh_claude_usage(manual=True)
+        app._home_tick()
+    assert app._claude_job is None and "a shows its limits" in _draw(app)

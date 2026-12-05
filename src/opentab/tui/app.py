@@ -9,6 +9,7 @@ import re
 import shlex
 import sqlite3
 import sys
+import threading
 import time
 from collections import defaultdict
 from dataclasses import replace
@@ -83,6 +84,7 @@ from opentab.annotations import (
     rename_tag_in_query,
     tag_token_key,
 )
+from opentab.api import claude_usage
 from opentab.conversations.reader import ConversationError
 from opentab.demo import (
     DEMO_ALL,
@@ -95,7 +97,13 @@ from opentab.demo import (
 )
 from opentab.persistence.notes import notes_path, read_notes, update_note
 from opentab.persistence.session_tags import MAX_BULK_SESSIONS, TagError, label_key, normalize_label
-from opentab.persistence.state import tags_enabled, update_star_request
+from opentab.persistence.state import (
+    claude_usage_ask_due,
+    read_claude_usage,
+    tags_enabled,
+    update_claude_usage,
+    update_star_request,
+)
 from opentab.presentation import themes
 from opentab.presentation.formatting import (
     clip,
@@ -522,6 +530,15 @@ class App:
         self.allow_star_request = False  # enabled only by the interactive CLI
         self.star_prompt = False
         self._star_request_pending = False
+        # The Claude usage endpoint: off until the user says yes on the Home prompt.
+        self.allow_claude_usage_prompt = False  # enabled only by the interactive CLI
+        self.claude_usage_prompt = False
+        self._claude_usage_asked = False
+        self._claude_usage_on: bool | None = None
+        self._claude_tier: str | None = None
+        self._claude_job: threading.Thread | None = None
+        self._claude_job_error: str | None = None
+        self._claude_job_manual = False
         self.allow_price_prompt = True
         self.startup_warning: dict | None = None
         # Warnings queue rather than overwrite: two harnesses can expire history at
@@ -879,6 +896,7 @@ class App:
         # lands back here; opening a session hides it and Esc brings it back.
         self._home_return = False
         self.home = True
+        self.refresh_claude_usage()  # fresh Claude meters on open, when they are on
 
     def _home_tick(self) -> None:
         """Quietly reload while Home is on screen, so NOW and PLANS stay current.
@@ -897,6 +915,7 @@ class App:
             or any((self.theme_menu, self.source_menu, self.machine_menu, self.harness_menu))
         ):
             return
+        self.refresh_claude_usage()  # a no-op unless on and five minutes have passed
         now = time.monotonic()
         last = getattr(self, "_home_refreshed", None)
         if last is None:
@@ -911,6 +930,116 @@ class App:
         self._home_refresh_every = (
             self.HOME_REFRESH_SLOW_S if took > self.HOME_REFRESH_BUDGET_S else self.HOME_REFRESH_S
         )
+
+    # --- Claude usage endpoint (opt-in) --------------------------------------------
+
+    def claude_usage_on(self) -> bool:
+        if self.store.demo or getattr(getattr(self, "args", None), "no_state", False):
+            return False
+        if self._claude_usage_on is None:
+            self._claude_usage_on = read_claude_usage() is True
+        return self._claude_usage_on
+
+    def claude_subscriber(self) -> bool:
+        # ~/.claude.json can run to megabytes: read its plan type once per run.
+        if self._claude_tier is None:
+            self._claude_tier = claude_usage.claude_tier() or ""
+        return bool(self._claude_tier)
+
+    def claude_usage_note(self) -> str:
+        """The PLANS line for Claude when it has no meters to show (or "")."""
+        if self.store.demo or not self.allow_claude_usage_prompt or not self.claude_subscriber():
+            return ""
+        if not self.claude_usage_on():
+            return f"{self.keymap.label("home", "claude_usage")} shows its limits"
+        if self._claude_job is not None:
+            return "reading…"
+        _ts, error = claude_usage.plan_readings.last_attempt()
+        return shorten(error, 30) if error else ""
+
+    def maybe_prompt_claude_usage(self) -> None:
+        # Once per run, on Home, for a Claude subscriber who has never answered (or whose
+        # "remind me later" ran out). Never in demo or under --no-state.
+        if self._claude_usage_asked or not self.allow_claude_usage_prompt:
+            return
+        if self.overlay_top != "home" or self.store.demo:
+            return
+        self._claude_usage_asked = True
+        if not self.claude_subscriber() or not claude_usage_ask_due():
+            return
+        self.claude_usage_prompt = True
+
+    def offer_claude_usage(self) -> None:
+        # `u` on Home: off -> ask first (it uses a credential); on -> turn off at once.
+        if self.store.demo:
+            self.notify("Claude limits are unavailable in demo mode", "error")
+            return
+        if getattr(getattr(self, "args", None), "no_state", False):
+            self.notify("Claude limits need saved state (not --no-state)", "error")
+            return
+        if not self.claude_usage_on():
+            self.claude_usage_prompt = True
+            return
+        error = update_claude_usage("off")
+        self._claude_usage_on = None
+        if error:
+            self.notify(f"could not save: state file is {error}", "error")
+        else:
+            self.notify("Claude limits off — OpenTab no longer calls the usage endpoint")
+        self._home_plans_cache = None
+
+    def handle_claude_usage_prompt_key(self, key: int | str) -> bool:
+        if key == 3:  # Ctrl-C still quits
+            return False
+        act = self.keymap.action("prompt.claude-usage", key)
+        if act not in ("accept", "later", "decline"):
+            return True  # a credential opt-in is never taken by a stray key
+        self.claude_usage_prompt = False
+        error = update_claude_usage({"accept": "on", "later": "later", "decline": "off"}[act])
+        self._claude_usage_on = None
+        u = self.keymap.label("home", "claude_usage")
+        if error:
+            self.notify(f"could not save your choice: state file is {error}", "error")
+        elif act == "accept":
+            self.refresh_claude_usage(manual=True)
+        elif act == "later":
+            self.notify(f"asking again in a week — or press {u} on Home")
+        else:
+            self.notify(f"Claude limits stay off — {u} on Home turns them on")
+        self._home_plans_cache = None
+        return True
+
+    def refresh_claude_usage(self, manual: bool = False) -> None:
+        """Read Claude's limits off the UI thread: every 5 minutes, or on request."""
+        if not self.claude_usage_on() or self._claude_job is not None:
+            return
+        if not claude_usage.due(manual=manual):
+            if manual:
+                self.notify("Claude limits were read under a minute ago")
+            return
+
+        def work() -> None:
+            try:
+                self._claude_job_error = claude_usage.refresh()
+            except Exception as exc:  # noqa: BLE001 -- report, never kill the TUI
+                self._claude_job_error = f"usage read failed: {type(exc).__name__}"
+
+        self._claude_job_error = None
+        self._claude_job_manual = manual
+        self._claude_job = threading.Thread(target=work, name="opentab-claude-usage", daemon=True)
+        self._claude_job.start()
+
+    def _claude_job_poll(self) -> None:
+        job = self._claude_job
+        if job is None or job.is_alive():
+            return
+        self._claude_job = None
+        self._home_plans_cache = None  # the new reading shows on the next frame
+        error = self._claude_job_error
+        if error:
+            self.notify(f"Claude limits: {error}", "error")
+        elif self._claude_job_manual:
+            self.notify("Claude limits updated")
 
     def _home_live(self, session: home_views.HomeSession) -> home_views.LiveSession:
         # Model, turns and context outlook from the session's turn rows. Those are a
@@ -1036,6 +1165,8 @@ class App:
             self.store.demo,
             self.range_label(),
             id(self.home_plans_report()),
+            self._claude_usage_on,
+            self._claude_job is not None,
         )
         if self._home_cache is not None and self._home_cache[0] == key:
             return replace(self._home_cache[1], chart_day=self.home_chart_day)
@@ -1121,6 +1252,9 @@ class App:
             pace=pace,
             chart_day=self.home_chart_day,
             estimated=estimated,
+            claude_note=""
+            if any(p.vendor == "Claude" for p in plans)
+            else self.claude_usage_note(),
         )
         self._home_cache = (key, cockpit)
         return cockpit
@@ -1170,6 +1304,13 @@ class App:
                 self.notify(
                     'keep Claude Code history: set "cleanupPeriodDays" in ~/.claude/settings.json'
                 )
+            elif item.key == "plan:Claude:usage" or (
+                item.key == "plan:Claude" and self.claude_usage_on()
+            ):
+                if self.claude_usage_on():
+                    self.refresh_claude_usage(manual=True)
+                else:
+                    self.offer_claude_usage()
             elif callable(getattr(self, "open_plans", None)):
                 self.open_plans()  # the fuller Plans overlay, where this build has it
             else:
@@ -1295,6 +1436,9 @@ class App:
         elif act == "reload":
             self.reload()
             self._home_refreshed = time.monotonic()
+            self.refresh_claude_usage(manual=True)
+        elif act == "claude_usage":
+            self.offer_claude_usage()
         return True  # everything else is swallowed, like the other overlays
 
     def _mouse_home(
@@ -8583,6 +8727,7 @@ class App:
             or self._remote_trace_job is not None
             or self._change_pending
             or self._price_refresh_job is not None
+            or self._claude_job is not None
         ):
             return self.TOAST_POLL_MS
         # Home ticks once a second so ages and working/idle states move on their own.
@@ -8797,6 +8942,18 @@ class App:
             if (
                 not first
                 and not self.star_prompt
+                and not self.claude_usage_prompt
+                and not self._claude_usage_asked
+                and self.startup_warning is None
+                and not self.price_prompt
+            ):
+                self.maybe_prompt_claude_usage()
+                if self.claude_usage_prompt:
+                    continue
+            if (
+                not first
+                and not self.star_prompt
+                and not self.claude_usage_prompt
                 and self._whats_new_hint_pending
                 and not getattr(self.store, "demo", False)
                 and self.startup_warning is None
@@ -8812,6 +8969,7 @@ class App:
                 stdscr.timeout(timeout_ms)
                 key = self._read_key(stdscr, timeout_ms)
             if key == -1:
+                self._claude_job_poll()
                 self._home_tick()
                 continue  # idle wake: check expiry and workers, then repaint
             follows = self._pending_follows()
@@ -9645,6 +9803,8 @@ class App:
             return self.handle_price_prompt_key(key)
         if self.star_prompt:
             return self.handle_star_prompt_key(key)
+        if self.claude_usage_prompt:
+            return self.handle_claude_usage_prompt_key(key)
         if self.conversation_search is not None and self.conversation_search.active:
             ws = self.conversation_search
             if key == 3:
@@ -10483,7 +10643,7 @@ class App:
             return True
         if self.startup_warning is not None:
             return True  # a stray click cannot dismiss a data-loss warning
-        if self.star_prompt:
+        if self.star_prompt or self.claude_usage_prompt:
             return True  # no click-through to the view underneath the request
         if self.price_prompt:
             if click or double:

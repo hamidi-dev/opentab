@@ -127,6 +127,9 @@ class Cockpit:
     pace: float | None = None  # this calendar month at its current pace
     chart_day: int = CHART_DAYS - 1  # the chart cursor, 0 = 29 days ago
     estimated: bool = False  # dollars are API-equivalent estimates, not recorded spend
+    # A Claude line in PLANS without meters: how to turn the endpoint on, or what it
+    # is doing ("reading…", an error). Empty hides it.
+    claude_note: str = ""
 
 
 @dataclass(frozen=True)
@@ -713,10 +716,19 @@ def _chart(
         tile.add(text, ("trends", "Monthly", f"{open_key} opens Trends · Monthly"))
 
 
-def _plans_tile(plans: Sequence[PlanGauge], width: int, open_key: str) -> _Tile:
+def _plans_tile(
+    plans: Sequence[PlanGauge], width: int, open_key: str, claude_note: str = ""
+) -> _Tile:
     """[2] PLANS: each subscription's 5-hour and weekly meter, stacked."""
     tile = _Tile(2, width)
     gauge = max(8, tile.inner - 20)
+    if claude_note:
+        text = f"Claude  {claude_note}"
+        tile.add(
+            text,
+            ("note", "plan:Claude:usage", f"{open_key} sets up Claude's limits"),
+            spans=[(0, 6, "title"), (8, len(text) - 8, "dim")],
+        )
     for plan in plans:
         heading = plan.label
         if plan.observed:
@@ -803,7 +815,7 @@ def _layout(
             boxes.append(Box(tile.panel, base, base + height - 1, x0, x0 + tile.width - 1))
 
     # [1] NOW: running sessions and today, with [2] PLANS beside it when there are plans.
-    plans_w = PLANS_WIDTH if c.plans and width >= TWO_COLUMNS_MIN else 0
+    plans_w = PLANS_WIDTH if (c.plans or c.claude_note) and width >= TWO_COLUMNS_MIN else 0
     now_title = "NOW · ~ API-equivalent estimates" if c.estimated else None
     now = _Tile(1, width - plans_w if plans_w else width, now_title)
     launch = keys.get("launch", "")
@@ -885,7 +897,11 @@ def _layout(
         ("day", c.now.date().isoformat(), f"{open_key} opens today in the explorer"),
         spans=[(display_width(head), gauge_w, today_role)],
     )
-    plans = _plans_tile(c.plans, plans_w or width, open_key) if c.plans else None
+    plans = (
+        _plans_tile(c.plans, plans_w or width, open_key, c.claude_note)
+        if c.plans or c.claude_note
+        else None
+    )
     if plans is not None and plans_w:
         place([now, plans], [0, width - plans_w])
     else:

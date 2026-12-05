@@ -32,7 +32,10 @@ shows API-equivalent estimates marked `~` instead of a screen of `$0.00`.
 Home keeps itself current: while it is on screen it re-reads your sessions and plan
 readings every 15 seconds (every minute if that takes long), and `r` does it at once.
 A plan reading older than 30 minutes is dimmed and marked stale; ChatGPT's only
-changes when Codex runs, and a fresh Claude reading needs OpenTab's Plans feature.
+changes when Codex runs. Claude's limits come from Anthropic once you allow it: OpenTab
+asks a Claude subscriber once (Turn on, Remind me later, No thanks), then reads them when
+Home opens, every 5 minutes while Home is open, and on `r`. `a` on Home turns that on or off
+([what it sends](privacy.md#claudes-limits)).
 
 `j`/`k` move between cells, `1`-`6` or `Tab` / `Shift-Tab` jump between panels, and
 `h`/`l` walk the chart's days or cross to the other tile column. The line under the

@@ -421,6 +421,7 @@ def test_every_registry_action_is_discoverable():
         "prompt.warning",
         "prompt.star",
         "prompt.prices",
+        "prompt.claude-usage",
     }
     missing = []
     for ctx in bindings.REGISTRY:
