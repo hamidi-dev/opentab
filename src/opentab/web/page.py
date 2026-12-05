@@ -351,6 +351,8 @@ tr.nested td{padding-left:46px}
 .hm-tile{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 14px 12px}
 .hm-tile h4{font-size:11.5px;text-transform:uppercase;letter-spacing:.12em;color:var(--ink2);margin:0 0 8px}
 .hm-tile h4 b{color:var(--accent)}
+.hm-tile.on{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.hm-tile.on h4{color:var(--accent)}
 .hm-cell,.hm-plan{display:flex;align-items:center;gap:12px;padding:3px 6px;border-radius:4px;font-size:13px;white-space:nowrap}
 .hm-cell{cursor:pointer}
 .hm-cell.on{background:var(--panel2);box-shadow:inset 2px 0 0 var(--accent)}
@@ -4460,8 +4462,9 @@ function homeDigest(ws, now) {
       alerts.push({ kind: 'session', key: w.id, text: 'context ' + Math.round(lv.context * 100) + '%' + (lv.turnsLeft === 0 ? ', full now' : lv.turnsLeft != null ? ', full in ~' + lv.turnsLeft + ' turns' : '') + ' · ' + w.title });
   }
   for (const p of HOME_DATA.plans) {
-    if (p.runs_out) alerts.push({ kind: 'note', key: 'plan', text: p.name + ' week runs out ' + p.runs_out });
-    else if (p.short != null && p.short >= 80) alerts.push({ kind: 'note', key: 'plan', text: p.name + ' 5h window at ' + Math.round(p.short) + '%, resets in ' + p.short_reset });
+    const label = (p.vendor ? p.vendor + ' ' : '') + p.name;
+    if (p.runs_out) alerts.push({ kind: 'note', key: 'plan:' + p.vendor, text: label + ' week runs out ' + p.runs_out });
+    else if (p.short != null && p.short >= 80) alerts.push({ kind: 'note', key: 'plan:' + p.vendor, text: label + ' 5h window at ' + Math.round(p.short) + '%, resets in ' + p.short_reset });
   }
   for (const [harness, days, expiring] of HOME_DATA.retention)
     if (expiring > 0) alerts.push({ kind: 'note', key: 'retention:' + harness, text: harness + ' deletes history after ' + days + ' days: ' + expiring + ' session' + (expiring === 1 ? '' : 's') + ' go this week' });
@@ -4504,7 +4507,9 @@ function homeGo(cell) {
     const host = document.getElementById('home-hint');
     if (host) host.textContent = cell.key.startsWith('retention:')
       ? 'Keep Claude Code history: set "cleanupPeriodDays" in ~/.claude/settings.json'
-      : "The plan's own 5-hour and weekly meters, as Codex last logged them";
+      : cell.key === 'plan:ChatGPT' ? "ChatGPT's own 5-hour and weekly meters, as Codex last logged them"
+      : cell.key === 'plan:Claude' ? "Claude's own meters, from OpenTab's last stored reading (usage endpoint or tap)"
+      : "The plan's own 5-hour and weekly meters";
   }
 }
 function renderHome() {
@@ -4588,9 +4593,9 @@ function renderHome() {
     h('div', { class: 'hm-top' + (HOME_DATA.plans.length ? '' : ' solo') },
       tile(1, d.est ? 'NOW · ~ API-equivalent estimates' : 'NOW', ...nowRows),
       HOME_DATA.plans.length ? tile(2, 'PLANS', ...HOME_DATA.plans.flatMap(p => [
-        cell(2, 'note', 'plan', 'Enter explains where these meters come from',
+        cell(2, 'note', 'plan:' + p.vendor, 'Enter explains where these meters come from',
           h('b', null, ((p.vendor && p.vendor !== p.name ? p.vendor + ' ' : '') + p.name)),
-          h('span', { class: 'hm-dim' }, p.observed ? 'read ' + p.observed + ' ago' : '')),
+          h('span', { class: 'hm-dim' }, p.observed ? 'read ' + p.observed : '')),
         ...[['5h', p.short, false, p.short_reset], ['week', p.week, p.week_approx, p.week_reset]].map(([label, pct, approx, reset]) =>
           h('div', { class: 'hm-plan' }, h('span', { class: 'hm-dim' }, label),
             pct == null ? h('span', { class: 'hm-dim' }, reset === 'reset' ? 'reset' : '—')
@@ -4614,6 +4619,8 @@ function paintHomeCursor() {
   const cells = HOME.cells || [];
   HOME.index = Math.max(0, Math.min(HOME.index, cells.length - 1));
   cells.forEach((c, i) => c.el.classList.toggle('on', i === HOME.index));
+  const active = cells[HOME.index] ? cells[HOME.index].el.closest('.hm-tile') : null;
+  document.querySelectorAll('#home .hm-tile').forEach(t => t.classList.toggle('on', t === active));
   const cur = cells[HOME.index], hint = document.getElementById('home-hint');
   if (hint) hint.textContent = cur ? '› ' + cur.hint : '';
   if (cur) cur.el.scrollIntoView({ block: 'nearest' });

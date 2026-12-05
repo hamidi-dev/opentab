@@ -87,7 +87,11 @@ class PlanGauge:
     short_reset: str
     runs_out: str  # "Thu 14:00" when the week runs out before it resets, else ""
     vendor: str = ""  # "ChatGPT", "Claude"
-    observed: str = ""  # age of the reading: "12m"
+    observed: str = ""  # age of the reading: "12m ago", "just now"
+
+    @property
+    def label(self) -> str:
+        return f"{self.vendor} {self.name}".strip() if self.vendor else self.name
 
 
 @dataclass(frozen=True)
@@ -141,10 +145,20 @@ class Span:
 
 
 @dataclass(frozen=True)
+class Box:
+    panel: int
+    top: int  # first line (the titled border)
+    bottom: int  # last line (the closing border)
+    left: int
+    right: int  # last column, inclusive
+
+
+@dataclass(frozen=True)
 class HomeLayout:
     lines: tuple[str, ...]
     items: tuple[HomeItem, ...] = ()
     spans: tuple[Span, ...] = ()
+    boxes: tuple[Box, ...] = ()
 
 
 # --- Digest ------------------------------------------------------------------
@@ -331,11 +345,16 @@ def plan_gauges(report: Mapping | None, now: float) -> tuple[PlanGauge, ...]:
             when = datetime.fromtimestamp(hits)
             runs_out = f"{WEEKDAYS[when.weekday()]} {when:%H:%M}"
         tier = str(entry.get("tier") or "")
-        names = {"claude_pro": "Claude", "plus": "Plus", "pro": "Pro"}
+        names = {"claude_pro": "Pro", "plus": "Plus", "pro": "Pro", "team": "Team"}
         name = "Max" if tier.startswith("claude_max") else names.get(tier, "")
-        name = name or str(entry.get("vendor") or entry.get("plan") or "plan")
+        name = name or str(entry.get("plan") or "plan")
         observed = _epoch(entry.get("observed_at") or (report or {}).get("observed_at"))
-        age = _until(now + (now - observed), now) if observed is not None else ""
+        if observed is None:
+            age = ""
+        elif now - observed < 60:
+            age = "just now"
+        else:
+            age = _until(now + (now - observed), now) + " ago"
         out.append(
             PlanGauge(
                 name,
@@ -346,10 +365,20 @@ def plan_gauges(report: Mapping | None, now: float) -> tuple[PlanGauge, ...]:
                 short_reset,
                 runs_out,
                 vendor=str(entry.get("vendor") or ""),
-                observed="" if age == "reset" else age,
+                observed="" if age.startswith("reset") else age,
             )
         )
     return tuple(out)
+
+
+def plan_source_note(key: str) -> str:
+    """Where a plan cell's meters come from, for its Enter note (`key` is plan:<vendor>)."""
+    vendor = key.split(":", 1)[1] if ":" in key else ""
+    if vendor == "ChatGPT":
+        return "ChatGPT's own 5-hour and weekly meters, as Codex last logged them"
+    if vendor == "Claude":
+        return "Claude's own meters, from OpenTab's last stored reading (usage endpoint or tap)"
+    return "the plan's own 5-hour and weekly meters"
 
 
 def demo_plans_report(now: float) -> dict:
@@ -466,10 +495,14 @@ def cockpit_alerts(
             out.append(Outlier("session", item.session.id, text))
     for plan in plans:
         if plan.runs_out:
-            out.append(Outlier("note", "plan", f"{plan.name} week runs out {plan.runs_out}"))
+            out.append(
+                Outlier(
+                    "note", f"plan:{plan.vendor}", f"{plan.label} week runs out {plan.runs_out}"
+                )
+            )
         elif plan.short is not None and plan.short >= PLAN_WARN_PCT:
-            text = f"{plan.name} 5h window at {plan.short:.0f}%, resets in {plan.short_reset}"
-            out.append(Outlier("note", "plan", text))
+            text = f"{plan.label} 5h window at {plan.short:.0f}%, resets in {plan.short_reset}"
+            out.append(Outlier("note", f"plan:{plan.vendor}", text))
     for harness, days, expiring in retention:
         if expiring > 0:
             noun = "session" if expiring == 1 else "sessions"
@@ -669,13 +702,13 @@ def _plans_tile(plans: Sequence[PlanGauge], width: int, open_key: str) -> _Tile:
     tile = _Tile(2, width)
     gauge = max(8, tile.inner - 20)
     for plan in plans:
-        heading = f"{plan.vendor} {plan.name}".strip() if plan.vendor != plan.name else plan.name
+        heading = plan.label
         if plan.observed:
-            heading += f" · read {plan.observed} ago"
+            heading += f" · read {plan.observed}"
         tile.add(
             heading,
-            ("note", "plan", f"{open_key} explains where these meters come from"),
-            spans=[(0, len(plan.vendor or plan.name) + len(plan.name) + 1, "title")],
+            ("note", f"plan:{plan.vendor}", f"{open_key} explains where these meters come from"),
+            spans=[(0, len(plan.label), "title")],
         )
         for label, pct, approx, reset in (
             ("5h", plan.short, False, plan.short_reset),
@@ -731,6 +764,7 @@ def _layout(
     lines: list[str] = []
     items: list[HomeItem] = []
     spans: list[Span] = []
+    boxes: list[Box] = []
 
     def place(tiles: Sequence[_Tile], x0s: Sequence[int]) -> None:
         height = max(len(t.rows) for t in tiles) + 2
@@ -746,6 +780,7 @@ def _layout(
             for row, col, length, role in tile.spans:
                 spans.append(Span(base + 1 + row, x0 + 2 + col, length, role))
             spans.append(Span(base, x0 + 3, display_width(tile.title), "title"))
+            boxes.append(Box(tile.panel, base, base + height - 1, x0, x0 + tile.width - 1))
 
     # [1] NOW: running sessions and today, with [2] PLANS beside it when there are plans.
     plans_w = PLANS_WIDTH if c.plans and width >= TWO_COLUMNS_MIN else 0
@@ -794,11 +829,28 @@ def _layout(
         now.add("No sessions recorded yet.", spans=[(0, 25, "dim")])
     gauge_w = max(8, min(24, now.inner // 5))
     frac = (c.today / c.usual_day) if c.usual_day else 0.0
-    usual = f"{frac:.0%} of a usual day" if c.usual_day else "building your baseline…"
-    burn = f"burn {cash(c.burn)}/worked h" if c.burn is not None else "burn —"
-    cache = f"cache hit {c.cache_hit:.0%}" if c.cache_hit is not None else "cache hit —"
     head = f"today {cash(c.today):>10}  "
-    today_line = f"{head}{meter(min(frac, 1.0), gauge_w)} {usual}   {burn}   {cache}"
+    gauge = meter(min(frac, 1.0), gauge_w)
+    # Longest wording that fits the tile: a narrow NOW (beside PLANS) drops words first.
+    burn_v = cash(c.burn) if c.burn is not None else "—"
+    cache_v = f"{c.cache_hit:.0%}" if c.cache_hit is not None else "—"
+    pct = f"{frac:.0%}" if c.usual_day else ""
+    variants = (
+        f"{pct} of a usual day   burn {burn_v}/worked h   cache hit {cache_v}",
+        f"{pct} of usual · burn {burn_v}/h · cache {cache_v}",
+        f"{pct} of usual · {burn_v}/h",
+        f"{pct} of usual",
+    )
+    if not c.usual_day:
+        variants = tuple(
+            v.replace(" of a usual day", "building your baseline…").replace(
+                " of usual", "baseline…"
+            )
+            for v in variants
+        )
+    room = now.inner - display_width(head) - gauge_w - 1
+    tail = next((v for v in variants if display_width(v) <= room), variants[-1])
+    today_line = f"{head}{gauge} {tail}"
     today_role = "alert" if frac > 1.5 else "bar"
     now.add(
         today_line,
@@ -867,4 +919,4 @@ def _layout(
     else:
         for tile in (chart, models, projects, look):
             place([tile], [0])
-    return HomeLayout(tuple(lines), tuple(items), tuple(spans))
+    return HomeLayout(tuple(lines), tuple(items), tuple(spans), tuple(boxes))
