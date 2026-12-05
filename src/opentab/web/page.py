@@ -339,10 +339,12 @@ tr.nested td{padding-left:46px}
   border-radius:4px;padding:5px 10px;font-size:11.5px;color:var(--ink);white-space:pre-line;
   box-shadow:0 4px 16px rgba(0,0,0,.5);max-width:320px}
 
-#home{position:fixed;inset:0;z-index:190;background:var(--bg);display:flex;justify-content:center;
-  padding:18px 20px;overflow-y:auto}
+/* Home is the first tab of the explorer: it takes the explorer's place under its header. */
+#home{display:flex;justify-content:center;padding:0 0 18px}
 #home[hidden]{display:none}
+body.on-home #app,body.on-home #foot{display:none}
 .hm-panel{width:100%;max-width:1280px}
+.hm-tabs{max-width:520px;margin:0 0 4px}
 .hm-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
 .hm-flow{display:flex;gap:12px;margin-top:12px}
 .hm-flow > .hm-tile{min-width:0}
@@ -1532,14 +1534,13 @@ function sidePane(title, focusKey, rows) {
   return h('section', { class: 'pane' + (FOCUS === focusKey ? ' focus' : ''),
     onclick: () => { FOCUS = focusKey; } }, h('h3', null, title), h('div', { class: 'rows' }, rows));
 }
+const BROWSE_TABS = [['time', 'Time'], ['projects', 'Projects'], ['harnesses', 'Harnesses'], ['machines', 'Machines']];
 function renderSidebar(sc) {
   const side = document.getElementById('side');
   side.textContent = '';
   side.appendChild(h('div', { class: 'mode' },
-    h('button', { class: BROWSE === 'time' ? 'on' : null, onclick: () => setBrowse('time') }, 'Time'),
-    h('button', { class: BROWSE === 'projects' ? 'on' : null, onclick: () => setBrowse('projects') }, 'Projects'),
-    h('button', { class: BROWSE === 'harnesses' ? 'on' : null, onclick: () => setBrowse('harnesses') }, 'Harnesses'),
-    h('button', { class: BROWSE === 'machines' ? 'on' : null, onclick: () => setBrowse('machines') }, 'Machines'),
+    h('button', { title: 'Home (.)', onclick: openHome }, 'Home'),
+    ...BROWSE_TABS.map(([mode, label]) => h('button', { class: BROWSE === mode ? 'on' : null, onclick: () => setBrowse(mode) }, label)),
     tagsOn() ? h('button', { class: BROWSE === 'tags' ? 'on' : null, onclick: () => setBrowse('tags') }, 'Tags') : null,
     workOn() ? h('button', { class: BROWSE === 'work' ? 'on' : null, onclick: () => setBrowse('work') }, 'Work') : null));
   if (BROWSE === 'work' && workOn()) {
@@ -3963,7 +3964,6 @@ function chrome() {
   if (META.demo) { }
   else if (MODE === 'api') right.appendChild(h('span', { class: 'badge est' }, 'estimated · list prices'));
   else if (W.some(w => w.unpriced > 0)) right.appendChild(h('span', { class: 'badge sub' }, '$0 = no recorded cost · press $ to estimate'));
-  right.appendChild(h('button', { class: 'hbtn', title: 'Home (.)', onclick: openHome }, '⌂ home'));
   right.appendChild(h('button', { class: 'hbtn', title: 'Trends (T)', onclick: openTrends }, '▚ trends'));
   right.appendChild(h('button', { class: 'hbtn', title: 'Model prices (P)', onclick: openPrices }, '$/M prices'));
   right.appendChild(h('button', { class: 'hbtn', title: 'Theme (C)', onclick: openTheme }, '◑ theme'));
@@ -4611,6 +4611,7 @@ function homeRows(shown, tiles) {
 }
 function renderHome() {
   const host = document.getElementById('home');
+  document.body.classList.toggle('on-home', HOME.open);
   if (!HOME.open) { host.hidden = true; host.textContent = ''; return; }
   host.hidden = false; host.textContent = '';
   const now = homeNow(), d = homeDigest(W, now), cash = d.cash, costOf = d.est ? (w => w.api) : cost;
@@ -4777,9 +4778,11 @@ function renderHome() {
     look: () => tile(P.look, 'WORTH A LOOK', ...look),
   };
   const panel = h('div', { class: 'hm-panel' + (Z ? ' hm-zoom' : '') },
+    // The explorer's mode switch with Home first, as in its sidebar (TUI: the strip).
+    h('div', { class: 'mode hm-tabs' }, h('button', { class: 'on' }, 'Home'),
+      ...BROWSE_TABS.map(([mode, label]) => h('button', { onclick: () => { closeHome(); setBrowse(mode); } }, label))),
     h('div', { class: 'tr-head' }, h('h3', null, 'Home · ' + rangeLabel()),
-      h('span', { class: 'tr-note' }, 'j/k move · h/l days & columns · 1-' + shown.length + ' / tab panels · + maximise · enter open · . explorer'),
-      h('button', { class: 'tr-close', onclick: closeHome }, 'esc ✕')),
+      h('span', { class: 'tr-note' }, 'j/k move · h/l days & columns · 1-' + shown.length + ' / tab panels · + maximise · enter open · . explorer')),
     ...(Z ? homeRows([[Z, 'full']], tiles) : homeRows(shown, tiles)),
     h('div', { id: 'home-hint', class: 'hm-hint' }));
   panel.addEventListener('click', e => e.stopPropagation());

@@ -106,7 +106,10 @@ Dispatch by tab name rather than assuming a class tuple's index is still valid.
 ## Home
 
 Home is the cockpit at the bottom of the overlay stack (`overlay_top == "home"`), so
-Trends or Prices opened from it float above and close back onto it.
+Trends or Prices opened from it float above and close back onto it. It wears the
+explorer's chrome: `draw_header` (without the zoom chip, crumb, sort and filter, which
+describe the explorer's position) and the mode strip from `strip_tab_list`, where Home
+is tab 0 and is active whenever `app.home` is set.
 `App.home_cockpit()` builds a `views.home.Cockpit` from rollups (`all_workflows`,
 so range, harness, machine and ignore filters apply), memoized per minute.
 Values needing the deferred model scan (models, cache hit) are `None` until it

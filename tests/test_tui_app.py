@@ -5258,13 +5258,15 @@ def test_mode_tab_list_always_offers_machines():
 
 def test_mode_tab_click_switches_browse_mode():
     app = _fleet()
-    # ("modetab", index) -> the mode at that index in mode_tab_list.
-    app._apply_click(("modetab", 2), drill=False)  # Harnesses
+    # ("modetab", index) -> the tab at that index in strip_tab_list: Home, then modes.
+    app._apply_click(("modetab", 3), drill=False)  # Harnesses
     assert app.browse_mode == "harnesses"
-    app._apply_click(("modetab", 3), drill=False)  # Machines
+    app._apply_click(("modetab", 4), drill=False)  # Machines
     assert app.browse_mode == "machines"
-    app._apply_click(("modetab", 0), drill=False)  # Time
-    assert app.browse_mode == "time"
+    app._apply_click(("modetab", 0), drill=False)  # Home
+    assert app.home and app.browse_mode == "machines"
+    app._apply_click(("modetab", 1), drill=False)  # Time, leaving Home
+    assert app.browse_mode == "time" and not app.home
 
 
 def test_machine_row_click_selects_and_double_click_drills():

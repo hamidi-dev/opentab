@@ -907,10 +907,7 @@ class Renderer:
             stdscr.refresh()
             return
         self._search_layout_cache = None
-        if self.app.overlay_top == "home":
-            self.draw_home_header(stdscr, width)
-        else:
-            self.draw_header(stdscr, width)
+        self.draw_header(stdscr, width)
 
         top = 3
         bottom = height - 2
@@ -1526,8 +1523,11 @@ class Renderer:
                 tag,
                 curses.color_pair(2) | curses.A_REVERSE | curses.A_BOLD,
             )
-        drilled = self.view in ("zoom", "session")
-        sort_by = self.effective_sort_by()
+        # Home shows the explorer's chrome, but not where the explorer is: no zoom, crumb,
+        # sort or filter -- only the range and the narrowing limits Home's numbers obey.
+        on_home = self.app.home
+        drilled = self.view in ("zoom", "session") and not on_home
+        sort_by = None if on_home else self.effective_sort_by()
         # Accent only persistent narrowing modifiers; scope and sort remain neutral.
         # The live filter appears in the command line and is shown here only when committed.
         x = 0
@@ -1544,12 +1544,14 @@ class Renderer:
         range_lbl = self.range_label()
         bc = self.breadcrumb()  # always starts with range_lbl (its root segment)
         rest_bc = bc[len(range_lbl) :] if bc.startswith(range_lbl) else bc
+        if on_home:
+            rest_bc = ""
         segs = [(range_lbl, active if range_lbl != "all time" else base), (rest_bc, base)]
         if sort_by:
             # Display the visible column label, not a shared internal sort key.
             direction = " desc" if self.effective_sort_descending() else " asc"
             segs.append((f"  ·  sort: {self.sort_label(sort_by).lower()}{direction}", base))
-        if self.query and not self.filter_active:
+        if self.query and not self.filter_active and not on_home:
             segs.append((f"  ·  filter: {self.query}", active))
         ignored_count = len(self.ignored_projects) + len(self.ignored_sessions)
         if ignored_count:
@@ -1558,16 +1560,18 @@ class Renderer:
             segs.append((f"  ·  machine: {self.machine_filter_label}", active))
         if self.harness_filter:  # the fleet `H` harness narrowing -- likewise a LIMIT
             segs.append((f"  ·  harness: {self.harness_filter_label}", active))
-        if self.show_bookmarks_only:
+        if self.show_bookmarks_only and not on_home:
             segs.append(("  ·  ★ bookmarks only", active))
         for text, attr in segs:
             x = self.write_seg(stdscr, 1, x, text, attr, width)
         self.draw_mode_tabs(stdscr, 2, width)
 
     def draw_mode_tabs(self, stdscr: curses.window, y: int, width: int) -> None:
-        tabs = self.mode_tab_list()
+        # Home is the first tab: active while it is open, under Trends or Prices too.
+        tabs = self.strip_tab_list()
         modes = [m for _lbl, m in tabs]
-        active_index = modes.index(self.browse_mode) if self.browse_mode in modes else 0
+        current = "home" if self.app.home else self.browse_mode
+        active_index = modes.index(current) if current in modes else 0
         self.draw_tabs(
             stdscr,
             y,
@@ -7165,22 +7169,6 @@ class Renderer:
                     text = at(span.column, span.length)
                     if text.strip() and set(text) <= home_views.METER_CELLS:
                         self.write(stdscr, ly, span.column, text, roles.get(span.role, 0))
-
-    def draw_home_header(self, stdscr: curses.window, width: int) -> None:
-        # Home keeps the chrome quiet: the name, the harness and demo state, nothing else.
-        title = " OpenTab "
-        self.write(stdscr, 0, 0, title, curses.color_pair(2) | curses.A_BOLD)
-        chip = f" {self.store.source_name} "
-        self.write(stdscr, 0, len(title), chip, curses.color_pair(7) | curses.A_BOLD)
-        if self.store.demo:
-            tag = " DEMO — synthetic "
-            self.write(
-                stdscr,
-                0,
-                max(0, width - len(tag) - 1),
-                tag,
-                curses.color_pair(2) | curses.A_REVERSE | curses.A_BOLD,
-            )
 
     def draw_trends(self, stdscr: curses.window, y: int, bottom: int, width: int) -> None:
         h = bottom - y

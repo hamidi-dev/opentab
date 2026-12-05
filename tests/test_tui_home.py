@@ -460,10 +460,11 @@ def test_home_paints_the_cockpit_with_a_short_footer():
     app = _home_app()
     text = _draw(app)
     assert "NOW" in text and "LAST 30 DAYS" in text and "WORTH A LOOK" in text
-    assert "subagents" not in text  # the busy header stays in the explorer
+    assert "[Home]" in text and "Projects" in text  # the explorer's strip, Home first
     footer = [entry.id for entry in ot.keymap.footer_entries(app)]
     assert footer == [
         "home-enter",
+        "home-close",
         "home-move",
         "home-panels",
         "home-max",
@@ -471,7 +472,6 @@ def test_home_paints_the_cockpit_with_a_short_footer():
         "home-launch",
         "trends",
         "prices",
-        "home-close",
         "home-quit",
         "help",
     ]
@@ -1173,3 +1173,28 @@ def test_the_chart_reads_against_a_scale_and_labels_bars_that_fit():
     assert "140" in "".join(small) and "88" not in "".join(small)  # only the cursor's bar
     wide = "".join(chart(200))
     assert all(f" {v} " in wide for v in ("12", "40", "88", "140", "705"))  # every bar
+
+
+def test_home_is_the_first_tab_of_the_explorers_strip():
+    app = _home_app()
+    lines = _draw(app, 30, 130).splitlines()
+    assert "sessions cost" in lines[1]  # the explorer's own header
+    assert "[Home]  Time   Projects" in lines[3]
+    footer = [entry.id for entry in ot.keymap.footer_entries(app)]
+    assert footer[:2] == ["home-enter", "home-close"]  # survives a narrow terminal
+    # A real click on "Time" in the strip, through the mouse path Home owns.
+    _kind, y, x0, _x1, _index = next(
+        r for r in app.renderer.regions if r[:1] == ("modetab",) and r[4] == 1
+    )
+    click = (0, x0 + app.renderer.ox, y + app.renderer.oy, 0, ot.curses.BUTTON1_CLICKED)
+    with patch.object(ot.curses, "getmouse", return_value=click):
+        assert app.handle_mouse()
+    assert not app.home and app.browse_mode == "time"
+    app.open_home()
+    _draw(app, 30, 130)
+    app._apply_click(("modetab", 2), False)  # Projects
+    assert not app.home and app.browse_mode == "projects"
+    lines = _draw(app, 30, 130).splitlines()
+    assert " Home   Time  [Projects]" in lines[3]  # Home stays one click away
+    app._apply_click(("modetab", 0), False)
+    assert app.home
