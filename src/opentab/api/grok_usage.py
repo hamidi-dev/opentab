@@ -99,8 +99,8 @@ def billing_limits(config: object) -> dict[str, list]:
 
 
 def _response_parts(payload: dict) -> tuple[object, object]:
-    # The endpoint answers {"config": {...}, "subscription_tier": ...}; Grok's log line
-    # carries the same as {"config": {...}, "subscriptionTier": ...}.
+    # The endpoint answers {"config": {...}} (checked 2026-12-05: no tier in it); Grok's
+    # log line adds the tier, as {"config": {...}, "subscriptionTier": ...}.
     tier = payload.get("subscription_tier", payload.get("subscriptionTier"))
     return payload.get("config"), tier
 
@@ -286,6 +286,8 @@ def refresh(
         if not allowed():
             return None
         values, tier = readings(fetcher(token))
+        if not tier:  # the endpoint does not name the plan; Grok's own log does
+            tier = (latest_logged_reading(grok_dir) or {}).get("tier", "")
     except UsageError as exc:
         if not allowed():  # demo or off since: an error is not ours to keep either
             return None
