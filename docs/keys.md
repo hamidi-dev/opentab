@@ -68,9 +68,10 @@ thanks), then reads them when Home opens, every 5 minutes while Home is open, an
 tiles says what `Enter` opens; `Esc` from there comes back to Home. `L` resumes a
 session. Home is the top level: `Enter` on the today line opens the explorer's time
 view on today, whatever Home was opened over, while `.` goes back to where you were.
-`Esc` from the explorer's top level climbs back to Home. `!` chooses
-whether OpenTab starts on Home or in the explorer; starting in the explorer also
-makes it the top, so `Esc` there stays put and `.` or `Home` opens Home.
+`Esc` from the explorer's top level climbs back to Home. `!` on any tab makes OpenTab
+start there (saved as `start` in `~/.config/opentab/config`, see
+[Configuration](configuration.md#settings)); starting in the explorer also makes it the
+top, so `Esc` there stays put and `.` or `Home` opens Home.
 
 Below Home the explorer has three levels. `Enter` drills in, `Esc` steps back out.
 

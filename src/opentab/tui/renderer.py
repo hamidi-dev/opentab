@@ -1572,12 +1572,16 @@ class Renderer:
         modes = [m for _lbl, m in tabs]
         current = "home" if self.app.home else self.browse_mode
         active_index = modes.index(current) if current in modes else 0
+        # A start tab other than Home (! on a tab, or `start` in the config) is marked.
+        start = self.app.start_view
+        mark = "▸" if unicode_screen() else ">"
+        labels = tuple(f"{mark}{lbl}" if m == start and start != "home" else lbl for lbl, m in tabs)
         self.draw_tabs(
             stdscr,
             y,
             0,
             width,
-            tuple(lbl for lbl, _m in tabs),
+            labels,
             active_index,
             kind="modetab",
             rule=True,

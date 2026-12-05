@@ -36,7 +36,7 @@ override; relative values are ignored.
 
 | Directory (default) | Files | When |
 |---------------------|-------|------|
-| Config `~/.config/opentab/` | `keymap.conf`, `remotes.json` (saved machines), optional `launcher` hook | When you set them up |
+| Config `~/.config/opentab/` | `config` (settings: the start tab), `keymap.conf`, `remotes.json` (saved machines), optional `launcher` hook | When you set them up, or press `!` on a tab |
 | State `~/.local/state/opentab/` | `state.json`: last harness, sorts, diff layout, bookmarks, ignores, pins, and which notices you've seen (search intro, last announced version, the star request's launch count up to 3, reminder date, dismissal) | On exit; off with `--no-state` |
 | State `…/debug/` | A JSONL debug log | Only with `--debug` or `--debug-log FILE` |
 | Data `~/.local/share/opentab/` | `notes.json`: your session notes; `session-tags.json`: your session tags | On every note or tag edit |

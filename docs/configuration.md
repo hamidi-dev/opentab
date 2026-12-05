@@ -9,11 +9,33 @@ through your own script.
 | `~/.local/state/opentab/state.json` | Remembered view choices |
 | `~/.local/share/opentab/notes.json` | Your [session notes](sessions.md#notes) |
 | `~/.local/share/opentab/session-tags.json` | Your [session tags](sessions.md#tags) |
+| `~/.config/opentab/config` | Your [settings](#settings): the start tab |
 | `~/.config/opentab/keymap.conf` | Your key bindings |
 | `~/.config/opentab/launcher` | An optional [launcher hook](#custom-launchers) |
 
 The directories follow `$XDG_STATE_HOME`, `$XDG_DATA_HOME` and `$XDG_CONFIG_HOME` when
 set.
+
+## Settings
+
+`~/.config/opentab/config` holds `key = value` lines and `#` comments. It is yours to
+edit; when a key in OpenTab changes a setting, OpenTab rewrites only that line and keeps
+everything else. Demo mode and `--no-state` never write it.
+
+| Setting | Values | Default |
+|---------|--------|---------|
+| `start` | `home`, `time`, `projects`, `harnesses`, `machines` | `home` |
+
+`start` is the tab OpenTab opens on. Press `!` on any tab to make it the start tab
+(the strip marks a start tab other than Home with `▸`), or set it here. `--start TAB`
+overrides it for one launch. Starting in the explorer also makes it the top, so `Esc`
+there stays put and `.` opens Home. Without a `start` line, an older choice saved in
+`state.json` still applies.
+
+```
+# ~/.config/opentab/config
+start = projects
+```
 
 ## What persists between runs
 
