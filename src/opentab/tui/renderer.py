@@ -185,7 +185,6 @@ from opentab.presentation.formatting import (
     clip_tail,
     cost_bar,
     display_width,
-    split_cells,
     human_duration,
     human_tokens,
     iso_to_local,
@@ -197,6 +196,7 @@ from opentab.presentation.formatting import (
     relative_age,
     short_path,
     shorten,
+    split_cells,
     tokens,
     wrap_cells,
     wrap_lines,
@@ -6941,23 +6941,21 @@ class Renderer:
         r = self._key("home", "reload")
         asked = [self.app.USAGE_PROVIDERS[p] for p in self.app.usage_prompt]
         names = " and ".join(vendor for _m, vendor, _h in asked)
+        # Short lines, what matters first: it must fit 80x20 with both logins listed.
         lines = [
-            (f"New: OpenTab can show {names}'s 5-hour and weekly limits.", accent),
+            (f"OpenTab can show your {names} 5-hour and weekly limits, live.", accent),
             ("", 0),
-            ("Your tools log those only now and then, so they go stale.", 0),
-            ("With this on, OpenTab asks for them the way each tool's own", 0),
-            ("usage screen does, with the login that tool already has:", 0),
+            ("It asks each vendor with the login your tool already has:", 0),
         ]
         for module, vendor, harness in asked:
-            lines.append((f"  {vendor} · {harness}'s login · {module.USAGE_URL}", accent))
+            url = module.USAGE_URL.split("://", 1)[-1]  # the full path fits 80 columns
+            lines.append((f"  {vendor} · {harness}'s login · {url}", accent))
         lines += [
             ("", 0),
-            (f"It asks when Home opens, every 5 minutes while Home is open, and on {r}.", muted),
-            ("Only the percentages, reset times and plan type are kept.", muted),
-            ("Login tokens are read at call time and never stored.", muted),
-            ("These endpoints are undocumented and may change.", muted),
-            ("", 0),
-            (f"Change your mind anytime: {a} on Home.", muted),
+            ("The token is read at call time and never stored; only the", muted),
+            ("percentages, reset times and plan type are kept.", muted),
+            (f"Off anytime with {a} on Home. These endpoints are undocumented.", muted),
+            (f"Reads when Home opens, every 5 min while it's open, and on {r}.", muted),
         ]
         buttons = [
             self._button("prompt.plan-limits", "accept", "Turn on", primary=True),

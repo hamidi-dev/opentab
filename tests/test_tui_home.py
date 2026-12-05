@@ -189,7 +189,9 @@ def test_wide_titles_paint_in_cells_without_breaking_the_frame():
             "opentab.sources.source_cycle", return_value=["claude"]
         ):
             app.renderer.draw(screen)
-        row = next(line for line in screen_text(screen).splitlines() if "修复" in line and "last:" in line)
+        row = next(
+            line for line in screen_text(screen).splitlines() if "修复" in line and "last:" in line
+        )
         assert "修复登录页面的问题 $2.00, " in row and row.endswith("┃"), row
         assert display_width(row) <= 130
 
@@ -582,6 +584,11 @@ def _limits_app(logins=None, **choices):
     app.args.no_state = False
     app.allow_usage_prompt = True
     app._usage_logins = {"claude": "claude_pro"} if logins is None else logins
+    # The worker's state file outlives a test: start every provider unanswered.
+    data, _readable = state.read_state()
+    for key in (*state.USAGE_KEYS.values(), state.USAGE_ASK_KEY):
+        data.pop(key, None)
+    state._write_state(data, state.state_path())
     for provider, choice in choices.items():
         state.update_usage(choice, (provider,))
     app._usage_choices = None
@@ -607,6 +614,23 @@ def test_home_asks_each_unanswered_login_once_and_later_snoozes():
     assert not app.usage_prompt  # once per run, and snoozed anyway
 
 
+def test_the_limits_prompt_shows_every_disclosure_on_an_80x20_terminal():
+    app = _limits_app({"claude": "claude_pro", "codex": "plus"})
+    app.usage_prompt = ("claude", "codex")
+    text = _draw(app, height=20, width=80)
+    for needle in (
+        "api.anthropic.com/api/oauth/usage",
+        "chatgpt.com/backend-api/wham/usage",
+        "never stored",
+        "plan type are kept",
+        "Off anytime with a on Home",
+        "every 5 min",
+        "Turn on",
+        "No thanks",
+    ):
+        assert needle in text, needle
+
+
 def test_turning_limits_on_reads_in_the_background_and_a_turns_them_off():
     from opentab.persistence import state
 
@@ -628,6 +652,56 @@ def test_turning_limits_on_reads_in_the_background_and_a_turns_them_off():
     app.handle_key(None, ord("a"))
     assert state.read_usage_choices() == {"claude": False, "codex": False}
     assert not app.usage_prompt
+
+
+def test_a_queued_read_stops_once_demo_or_off_lands_mid_job():
+    from opentab.persistence import state
+
+    for flip in ("off", "demo"):
+        app = _limits_app({"claude": "claude_pro", "codex": "plus"}, claude="on", codex="on")
+        calls = []
+
+        def claude(app=app, flip=flip, calls=calls):
+            calls.append("claude")
+            if flip == "off":
+                state.update_usage("off", ("codex",))  # say, from another OpenTab
+            else:
+                app.store.demo = True
+
+        with patch("opentab.api.claude_usage.refresh", claude), patch(
+            "opentab.api.codex_usage.refresh", lambda calls=calls: calls.append("codex")
+        ), patch("opentab.api.claude_usage.due", lambda **_k: True), patch(
+            "opentab.api.codex_usage.due", lambda **_k: True
+        ):
+            app.refresh_plan_limits(manual=True)
+            app._usage_job.join(2)
+        assert calls == ["claude"], (flip, calls)
+
+
+def test_off_from_another_instance_stops_this_ones_reads():
+    from opentab.persistence import state
+
+    app = _limits_app(claude="on")
+    assert app.usage_on("claude")  # cached
+    state.update_usage("off", ("claude",))
+    with patch("opentab.api.claude_usage.refresh", side_effect=AssertionError), patch(
+        "opentab.api.claude_usage.due", lambda **_k: True
+    ):
+        app.refresh_plan_limits()
+    assert app._usage_job is None and not app.usage_on("claude")
+
+
+def test_demo_never_reads_the_login_files():
+    app = _home_app()
+    app.args.no_state = False
+    app.store.demo = True
+    read = []
+    with patch("opentab.api.claude_usage.claude_tier", lambda: read.append(1)), patch(
+        "opentab.api.codex_usage.chatgpt_plan", lambda: read.append(1)
+    ):
+        assert app.usage_logins() == {}
+        ot.keymap.BY_ID["home-limits"].text(app)  # the help line asks too
+    assert read == []
 
 
 def test_limits_never_fetch_when_off_and_show_a_line_to_turn_them_on():
@@ -685,7 +759,9 @@ def test_home_opens_on_today_and_enter_lands_in_the_explorer():
 def test_today_lands_on_the_time_explorer_whatever_home_was_opened_over():
     app = _home_app()
     _draw(app)
-    app.home_index = next(i for i, it in enumerate(app.home_layout(128, 36).items) if it.kind == "session")
+    app.home_index = next(
+        i for i, it in enumerate(app.home_layout(128, 36).items) if it.kind == "session"
+    )
     app.handle_key(None, 10)
     assert app.view == "session" and not app.home
     app.handle_key(None, ord("."))  # Home over the open session
