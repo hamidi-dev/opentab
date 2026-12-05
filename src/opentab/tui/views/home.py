@@ -3,9 +3,10 @@
 [1] NOW is the cockpit: sessions running now (model, turns, cost, context fill and
 how soon it fills), subscription plan meters when a plans report is available, and
 today's spend against a usual day with burn and cache hit rate. Below it the
-dashboard: the last 30 days as a bar chart with a day cursor, models, projects and
-what is worth a look; opt-in panels add a year's calendar, harnesses, the input-side
-token mix, 30-day averages and the weekly rhythm of spend. Every selectable cell names a destination
+dashboard: the last 30 days as a bar chart with a day cursor, models, projects, what
+is worth a look, this month's days, the input-side token mix and 30-day averages;
+opt-in panels add today's session lanes, machines, a year's calendar, harnesses and
+the weekly rhythm of spend. Every selectable cell names a destination
 (`HomeItem.kind` / `key`) that App resolves into an existing view, plus a one-line
 hint saying what Enter does there.
 
@@ -119,11 +120,28 @@ class Widget:
 WIDGETS = (
     Widget("now", "NOW", ("full",), "full", "Now: today's spend and running sessions"),
     Widget("plans", "PLANS", ("side",), "side", "Plans: subscription limit meters"),
-    Widget("today", "TODAY", ("full",), "full", "Today: one lane per session"),
     Widget("days", "LAST 30 DAYS", LISTS, "2/3", "Last 30 days: chart and pace", 36),
     Widget("models", "MODELS", LISTS, "1/3", "Models: spend by model", 38),
     Widget("projects", "PROJECTS", LISTS, "1/3", "Projects: spend by project", 38),
     Widget("look", "WORTH A LOOK", ("full", "2/3", "1/2"), "2/3", "Worth a look", 48),
+    Widget("month", "MONTH", LISTS, "1/3", "Month: this month's days and pace", 30),
+    Widget(
+        "tokens",
+        "TOKENS",
+        ("full", "2/3", "1/2", "1/3"),
+        "1/3",
+        "Tokens: cache hit and token mix",
+        40,
+    ),
+    Widget(
+        "averages",
+        "AVERAGES",
+        ("full", "2/3", "1/2", "1/3"),
+        "1/3",
+        "Averages: per day and session",
+        30,  # the card shortens its labels to fit a third of a 96-column terminal
+    ),
+    Widget("today", "TODAY", ("full",), "full", "Today: one lane per session", 0, False),
     Widget("machines", "MACHINES", LISTS, "1/3", "Machines: local and cached fleet", 30, False),
     Widget(
         "calendar",
@@ -134,26 +152,7 @@ WIDGETS = (
         62,
         False,
     ),
-    Widget("month", "MONTH", LISTS, "1/3", "Month: this month's days and pace", 30, False),
     Widget("harnesses", "HARNESSES", LISTS, "1/3", "Harnesses: spend by harness", 38, False),
-    Widget(
-        "tokens",
-        "TOKENS",
-        ("full", "2/3", "1/2", "1/3"),
-        "1/3",
-        "Tokens: cache hit and token mix",
-        40,
-        False,
-    ),
-    Widget(
-        "averages",
-        "AVERAGES",
-        ("full", "2/3", "1/2", "1/3"),
-        "1/3",
-        "Averages: per day and session",
-        30,  # the card shortens its labels to fit a third of a 96-column terminal
-        False,
-    ),
     Widget(
         "rhythm",
         "RHYTHM",

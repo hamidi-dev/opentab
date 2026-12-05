@@ -17,7 +17,7 @@ work.
 ## Home
 
 The browser opens on the same Home as the terminal app: Now, Plans, the 30-day
-chart with its day cursor, today's session lanes, models, projects and **Worth a look**,
+chart with its day cursor, models, projects, **Worth a look**, month, tokens and averages,
 in the panels, order and sizes chosen with `e`, with the same keys
 (`j`/`k`, `1`–`9`, `Tab`, `h`/`l`, `Enter`, `.`, and `+`/`Esc` to maximise a panel
 and restore the grid). Home takes the explorer's place under its header, and **Home**
@@ -40,7 +40,7 @@ it (each row also has buttons). Keeping saves it to `state.json`, so the termina
 opens with it too; nothing else in that file changes. A saved HTML file, demo and
 `--no-state` show the layout read-only.
 
-The other opt-in panels (Calendar, Month, Harnesses, Tokens, Averages, Rhythm) are computed in
+Month, Tokens, Averages and the opt-in Calendar, Harnesses and Rhythm are computed in
 the page from the sessions and model rows it already carries, so `$` re-prices them
 too. A calendar, month or rhythm cell shows its value on hover, and a click on a calendar
 or month day opens it in the explorer.

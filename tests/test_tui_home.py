@@ -15,7 +15,7 @@ from tests._support import FakeScreen, _model_row, app_with, fleet_app, screen_t
 
 NOW = datetime(2026, 6, 20, 15, 0, 0)
 TODAY = NOW.date()
-OPT_IN = ("calendar", "month", "harnesses", "tokens", "averages", "rhythm")  # off by default
+OPT_IN = ("calendar", "harnesses", "rhythm")  # off by default, after Today and Machines
 
 
 def _session(sid, when, cost=1.0, title=None, worked=None):
@@ -111,7 +111,7 @@ def test_layout_has_the_strip_and_four_tiles_side_by_side():
     live = home_views.LiveSession(_session("run", "2026-06-20 14:55:00", 4.0, "fix login"), 0.71)
     layout = home_views.home_layout(_cockpit(live=(live,)), 120, home_views.HEAVY_GLYPHS)
     text = "\n".join(layout.lines)
-    for title in ("NOW", "TODAY", "LAST 30 DAYS", "MODELS", "WORTH A LOOK"):
+    for title in ("NOW", "LAST 30 DAYS", "MODELS", "WORTH A LOOK", "MONTH", "AVERAGES"):
         assert title in text
     assert "ctx" in text and "71%" in text and "300% of a usual day" in text
     kinds = [item.kind for item in layout.items]
@@ -184,7 +184,10 @@ def test_today_panel_draws_lanes_on_an_hour_axis_and_opens_sessions():
         (_at(13, 0), _at(14, 55)),
         live=True,
     )
-    layout = home_views.home_layout(_cockpit(lanes=(b, a)), 120, keys={"select": "Enter"})
+    widgets = [("now", "full"), ("plans", "side"), ("today", "full")]  # Today is opt-in
+    layout = home_views.home_layout(
+        _cockpit(lanes=(b, a)), 120, keys={"select": "Enter"}, widgets=widgets
+    )
     text = "\n".join(layout.lines)
     assert "[2] TODAY" in text  # numbered as shown: no PLANS here
     axis = next(line for line in layout.lines if " 09 " in line)
@@ -195,12 +198,12 @@ def test_today_panel_draws_lanes_on_an_hour_axis_and_opens_sessions():
     assert "▲━" in lane_a and "●" in lane_b and "▲" in lane_b
     opens = [i for i in layout.items if i.panel == 2]
     assert [i.key for i in opens] == ["a", "b"] and all(i.length < 30 for i in opens)
-    reading = home_views.home_layout(_cockpit(lanes=None), 120)
+    reading = home_views.home_layout(_cockpit(lanes=None), 120, widgets=widgets)
     assert "reading today's sessions…" in "\n".join(reading.lines)
     many = tuple(
         home_views.Lane(_session(f"s{i}", "2026-06-20 09:00:00"), (_at(9, i),)) for i in range(9)
     )
-    crowded = "\n".join(home_views.home_layout(_cockpit(lanes=many), 120).lines)
+    crowded = "\n".join(home_views.home_layout(_cockpit(lanes=many), 120, widgets=widgets).lines)
     assert "+3 more today" in crowded
 
 
@@ -259,7 +262,7 @@ def test_widget_order_keeps_saved_order_pins_now_and_adds_new_widgets():
     assert order[:3] == (("now", True, "full"), ("look", True, "1/2"), ("models", False, "1/3"))
     assert {slot.key for slot in order} == set(home_views.WIDGET_BY_KEY)  # the rest join
     assert order[-1] == ("rhythm", False, "1/2")  # the opt-in panels join hidden, at the end
-    hidden = {"machines", *OPT_IN}
+    hidden = {"today", "machines", *OPT_IN}
     assert all(slot.show for slot in home_views.widget_order([]) if slot.key not in hidden)
     kept = home_views.save_widget_order(order, saved)
     assert {"widget": "from-the-future", "show": True} in kept and "garbage" in kept
@@ -370,21 +373,21 @@ def test_e_picker_hides_moves_and_saves_home_panels():
     app.handle_key(None, ord("j"))
     app.handle_key(None, ord("K"))  # nothing moves above Now
     assert app.home_widget_draft[1].key == "plans"
-    app.handle_key(None, ord("j"))  # today
-    assert any(b.widget == "today" for b in app.home_layout(130, 40).boxes)
+    app.handle_key(None, ord("j"))  # the 30-day chart
+    assert any(b.widget == "days" for b in app.home_layout(130, 40).boxes)
     app.handle_key(None, ord(" "))
     preview = _draw(app)  # Home behind the picker already shows the draft
-    assert "] TODAY" not in preview and "Home, top to bottom" in preview
-    app.handle_key(None, ord("J"))  # today below the chart
+    assert "] LAST 30 DAYS" not in preview and "Home, top to bottom" in preview
+    app.handle_key(None, ord("J"))  # the chart below Models
     app.handle_key(None, 27)  # Esc: dropped, and Home is back as it was
     assert app.home_widgets == [] and not app.home_widget_menu
-    assert "] TODAY" in _draw(app)
+    assert "] LAST 30 DAYS" in _draw(app)
     app.handle_key(None, ord("e"))
     for key in ("j", "j", " ", "J", "\n"):
         app.handle_key(None, ord(key))
     order = [slot.key for slot in app.home_widget_order()]
-    assert order[2:4] == ["days", "today"] and ("today", False, "full") in app.home_widget_order()
-    assert "TODAY" not in _draw(app)
+    assert order[2:4] == ["models", "days"] and ("days", False, "2/3") in app.home_widget_order()
+    assert "LAST 30 DAYS" not in _draw(app)
 
 
 def test_home_widgets_round_trip_through_state_with_unknown_entries():
@@ -900,10 +903,10 @@ def test_layout_numbers_the_panels_and_hints_every_cell():
     text = "\n".join(layout.lines)
     for n, widget in enumerate((w for w in home_views.WIDGETS if w.default_show), 1):
         assert f"[{n}] {widget.name}" in text
-    assert {item.panel for item in layout.items} >= {1, 2, 4, 5, 6}  # TODAY waits for lanes
+    assert {item.panel for item in layout.items} >= {1, 2, 3, 4, 5}
     assert all(item.hint.startswith("Enter") for item in layout.items)
     day = next(item for item in layout.items if item.kind == "chartday")
-    assert day.panel == 4 and day.key == TODAY.isoformat() and "steps into the chart" in day.hint
+    assert day.panel == 3 and day.key == TODAY.isoformat() and "steps into the chart" in day.hint
     inside = home_views.home_layout(
         _cockpit(plans=_demo_plans(), focus="chart"), 140, keys={"select": "Enter", "days": "h/l"}
     )
@@ -914,11 +917,11 @@ def test_layout_numbers_the_panels_and_hints_every_cell():
 def test_panel_keys_jump_and_h_l_walk_the_chart_days():
     app = _home_app()
     _draw(app)
-    app.handle_key(None, ord("3"))  # no plan data: TODAY is 2, the chart 3
-    assert app.home_selected().panel == 3 and app.home_selected().kind == "chartday"
+    app.handle_key(None, ord("2"))  # no plan data: the chart is 2
+    assert app.home_selected().panel == 2 and app.home_selected().kind == "chartday"
     app.handle_key(None, ord("h"))  # not stepped in: h hops, the chart keeps today
     assert app.home_chart_day == home_views.CHART_DAYS - 1
-    app.handle_key(None, ord("3"))
+    app.handle_key(None, ord("2"))
     app.handle_key(None, 10)  # step into the chart
     app.handle_key(None, ord("h"))
     app.handle_key(None, ord("h"))
@@ -955,7 +958,7 @@ def test_home_switches_to_estimates_only_when_nothing_is_recorded():
 def test_layout_reports_each_panel_box_for_the_active_border():
     layout = home_views.home_layout(_cockpit(plans=_demo_plans()), 140)
     boxes = {box.panel: box for box in layout.boxes}
-    assert set(boxes) == {1, 2, 3, 4, 5, 6, 7}
+    assert set(boxes) == set(range(1, 10))
     now, plans = boxes[1], boxes[2]
     assert now.top == plans.top and now.right + 1 == plans.left  # side by side
     for box in boxes.values():
@@ -1608,7 +1611,7 @@ def test_a_bad_start_line_ranks_below_every_other_startup_notice():
 
 def test_opt_in_panels_join_hidden_and_keep_a_saved_choice():
     order = home_views.widget_order([])
-    assert [s.key for s in order if not s.show] == ["machines", *OPT_IN]
+    assert [s.key for s in order if not s.show] == ["today", "machines", *OPT_IN]
     saved = [{"widget": "rhythm", "show": True, "size": "1/2"}]
     assert home_views.widget_order(saved)[1] == home_views.Slot("rhythm", True, "1/2")
 

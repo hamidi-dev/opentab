@@ -4420,9 +4420,9 @@ const HOME = { open: false, index: 0, day: 29, retHash: null, zoom: null, shown:
 const H_WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 // Home's widgets at their default sizes (views.home.WIDGETS); the payload carries the
 // shown ones as [widget, size] in the order and sizes chosen with e in the terminal app.
-const H_DEFAULT = [['now', 'full'], ['plans', 'side'], ['today', 'full'], ['days', '2/3'], ['models', '1/3'], ['projects', '1/3'], ['look', '2/3']];
+const H_DEFAULT = [['now', 'full'], ['plans', 'side'], ['days', '2/3'], ['models', '1/3'], ['projects', '1/3'], ['look', '2/3'], ['month', '1/3'], ['tokens', '1/3'], ['averages', '1/3']];
 const H_SIZES = { full: 6, '2/3': 4, '1/2': 3, '1/3': 2 };
-const H_EXTRA = ['machines', 'calendar', 'month', 'harnesses', 'tokens', 'averages', 'rhythm'];  // off by default
+const H_EXTRA = ['today', 'machines', 'calendar', 'harnesses', 'rhythm'];  // off by default
 const H_FIXED = { calendarWeeks: 53, averageDays: 30, rhythmDays: 84, heatLevels: 4 };
 const H_LIMITS = { laneLimit: 6, laneGap: 1800, laneDormant: 7200, laneMinSpan: 3600, liveMinutes: 20, sessionRatio: 3, sessionMinCost: 1, baselineMin: 0.25, minHistory: 5,
   ratioCap: 20, dayRatio: 2.5, shareJump: 0.25, modelMinCost: 1, paceRatio: 1.3 };

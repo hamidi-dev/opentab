@@ -10,7 +10,8 @@ Every key below can be remapped; see [Remap any key](configuration.md#remap-any-
 ## How the views nest
 
 OpenTab opens on **Home**, a cockpit over a dashboard of numbered panels. By default
-all but Machines and the opt-in panels at the end of this list show, in this order; `e` on Home picks which show, their order and their
+Now, Plans, Last 30 days, Models, Projects, Worth a look, Month, Tokens and Averages
+show, in that order; `e` on Home picks which show, their order and their
 size, previewing each change on Home behind it (`Space` shows or hides one, `K`/`J`
 move it, `<`/`>` make it narrower or wider where it allows: a third, half, two thirds or
 the full row; `d` restores the defaults, `Enter` keeps it). Panels fill each row in
@@ -38,7 +39,7 @@ panel fills the screen, and `+` or `Esc` goes back to the grid on the same cell.
   GitHub Copilot shows one monthly meter for its premium quota, with what it counts
   underneath (AI credits in dollars, or premium requests), from live limits only.
   If Copilot reports no monthly quota or an unlimited quota, its meter is hidden.
-- **Today**: one lane per session active today on a time axis. A heavy line is
+- **Today** (off by default, full width): one lane per session active today on a time axis. A heavy line is
   the agent working, a thin one a wait (for your reply, or a pause under two hours),
   `▲` each message you sent, `●` a session still running. `Enter` on a lane opens the
   session. Lanes fill in shortly after Home appears.
@@ -56,10 +57,11 @@ panel fills the screen, and `+` or `Esc` goes back to the grid on the same cell.
   explorer; clear it with `M`. The panel never connects. To browse cached history
   that isn't open yet, start with `opentab machines open`.
 
-The rest are off by default; turn them on with `e`. Unlike Models and Projects, they
-look at fixed windows ending today, whatever the date range:
+Unlike Models and Projects, the panels below (except Harnesses) look at fixed windows
+ending today, whatever the date range. Calendar, Harnesses and Rhythm are off by
+default; turn them on with `e`:
 
-- **Calendar** (full width): the last 53 weeks of daily spend as a heat grid, Monday at
+- **Calendar** (off by default, full width): the last 53 weeks of daily spend as a heat grid, Monday at
   the top, with the total, active days and the busiest day. A narrow tile drops the
   oldest weeks first. The line under the grid names the picked day: `Enter` there steps
   into the grid, where `h`/`l` move a week, `j`/`k` a day, `+`/`-` add or remove shades
@@ -70,7 +72,7 @@ look at fixed windows ending today, whatever the date range:
   its date (and its rounded spend once the panel is half width or wider), then this
   month's pace against last month. `Enter` on its day line steps in: `h`/`l` move a
   day, `j`/`k` a week, `Enter` opens the day; a click on a date steps in there.
-- **Harnesses** (⅓ width): the spend split by harness for the active range. `Enter`
+- **Harnesses** (off by default, ⅓ width): the spend split by harness for the active range. `Enter`
   opens that harness's sessions in Trends · Harnesses. With one harness in scope it
   says so instead.
 - **Tokens** (⅓ width): today, 7 and 30 days. Cache hit, cache write and uncached
@@ -78,7 +80,7 @@ look at fixed windows ending today, whatever the date range:
   reasoning). It fills in after the model scan.
 - **Averages** (⅓ width): the last 30 days per active day and per calendar day, the
   median and mean session, sessions and worked time per active day.
-- **Rhythm** (½ width): spend over the last 12 weeks by weekday and the hour a
+- **Rhythm** (off by default, ½ width): spend over the last 12 weeks by weekday and the hour a
   session started. A session's whole cost counts at its start hour.
 
 When nothing in scope has a recorded cost (subscription usage) and `$` is off, Home
