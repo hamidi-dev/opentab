@@ -21,7 +21,6 @@ from opentab.accounting.models import (
     YearSummary,
 )
 from opentab.accounting.tiers import detail_api_cost
-from opentab.api import claude_usage
 from opentab.presentation.themes import (
     STATE_COLOR_HEX,
     button_surfaces,
@@ -993,8 +992,8 @@ class Renderer:
             self.draw_price_prompt(stdscr, height, width)
         elif self.star_prompt:
             self.draw_star_prompt(stdscr, height, width)
-        elif self.app.claude_usage_prompt:
-            self.draw_claude_usage_prompt(stdscr, height, width)
+        elif self.app.usage_prompt:
+            self.draw_usage_prompt(stdscr, height, width)
         elif self.app.range_picker is not None:
             self.draw_range_picker(stdscr, height, width)
         elif self.theme_menu:
@@ -6923,34 +6922,39 @@ class Renderer:
             stdscr, scr_h, scr_w, "Unpriced models found", lines, buttons={"buttons": buttons}
         )
 
-    def draw_claude_usage_prompt(self, stdscr: curses.window, scr_h: int, scr_w: int) -> None:
+    def draw_usage_prompt(self, stdscr: curses.window, scr_h: int, scr_w: int) -> None:
         # The only credential use in OpenTab asks first and names exactly what happens.
         muted = curses.color_pair(1)
         accent = curses.color_pair(6) | curses.A_BOLD
-        a = self._key("home", "claude_usage")
+        a = self._key("home", "plan_limits")
         r = self._key("home", "reload")
+        asked = [self.app.USAGE_PROVIDERS[p] for p in self.app.usage_prompt]
+        names = " and ".join(vendor for _m, vendor, _h in asked)
         lines = [
-            ("New: OpenTab can show Claude's 5-hour and weekly limits.", accent),
+            (f"New: OpenTab can show {names}'s 5-hour and weekly limits.", accent),
             ("", 0),
-            ("Claude Code keeps those percentages nowhere OpenTab can read.", 0),
-            ("With this on, OpenTab asks Anthropic for them, the way Claude", 0),
-            ("Code's own /usage screen does, using its login:", 0),
-            (claude_usage.USAGE_URL, accent),
+            ("Your tools log those only now and then, so they go stale.", 0),
+            ("With this on, OpenTab asks for them the way each tool's own", 0),
+            ("usage screen does, with the login that tool already has:", 0),
+        ]
+        for module, vendor, harness in asked:
+            lines.append((f"  {vendor} · {harness}'s login · {module.USAGE_URL}", accent))
+        lines += [
             ("", 0),
             (f"It asks when Home opens, every 5 minutes while Home is open, and on {r}.", muted),
-            ("Only the percentages, reset times and plan tier are kept.", muted),
-            ("The login token is read at call time and never stored.", muted),
-            ("The endpoint is undocumented and may change.", muted),
+            ("Only the percentages, reset times and plan type are kept.", muted),
+            ("Login tokens are read at call time and never stored.", muted),
+            ("These endpoints are undocumented and may change.", muted),
             ("", 0),
             (f"Change your mind anytime: {a} on Home.", muted),
         ]
         buttons = [
-            self._button("prompt.claude-usage", "accept", "Turn on", primary=True),
-            self._button("prompt.claude-usage", "later", "Remind me later"),
-            self._button("prompt.claude-usage", "decline", "No thanks"),
+            self._button("prompt.plan-limits", "accept", "Turn on", primary=True),
+            self._button("prompt.plan-limits", "later", "Remind me later"),
+            self._button("prompt.plan-limits", "decline", "No thanks"),
         ]
         self.draw_modal(
-            stdscr, scr_h, scr_w, "Show Claude's limits?", lines, buttons={"buttons": buttons}
+            stdscr, scr_h, scr_w, "Show your plan limits?", lines, buttons={"buttons": buttons}
         )
 
     def draw_star_prompt(self, stdscr: curses.window, scr_h: int, scr_w: int) -> None:
@@ -7781,7 +7785,7 @@ class Renderer:
             or self.startup_warning is not None
             or self.price_prompt
             or self.star_prompt
-            or app.claude_usage_prompt
+            or app.usage_prompt
             or app.range_picker is not None
             or self.demo_menu
             or self.source_menu

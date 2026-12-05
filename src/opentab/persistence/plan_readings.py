@@ -3,8 +3,8 @@
 Claude Code writes its 5-hour and weekly percentages nowhere on disk. Builds with the
 Plans feature record them from the status-line tap or the opt-in usage endpoint into
 OpenTab's own state files; Home reads the newest line. The only writer is the opt-in
-usage endpoint (api/claude_usage.py), which keeps numbers and a tier name per line:
-no credential, account name or response body ever reaches these files.
+usage endpoints (api/claude_usage.py, api/codex_usage.py), which keep numbers and a
+tier name per line: no credential, account name or response body reaches these files.
 """
 
 from __future__ import annotations
@@ -49,7 +49,10 @@ def latest_claude_reading(root: str | None = None) -> dict | None:
     readings = [r for r in found if r is not None and isinstance(r.get("ts"), (int, float))]
     if not readings:
         return None
-    newest = max(readings, key=lambda r: r["ts"])
+    return _entry("Claude", max(readings, key=lambda r: r["ts"]))
+
+
+def _entry(vendor: str, newest: dict) -> dict | None:
     limits = []
     for name in ("5h", "7d"):
         value = newest["limits"].get(name)
@@ -63,25 +66,38 @@ def latest_claude_reading(root: str | None = None) -> dict | None:
     if not limits:
         return None
     return {
-        "vendor": "Claude",
+        "vendor": vendor,
         "tier": str(newest.get("tier") or ""),
         "limits": limits,
         "observed_at": float(newest["ts"]),
     }
 
 
-def api_path(root: str | None = None) -> str:
-    return os.path.join(root or limits_dir(), "claude-api.jsonl")
+PROVIDERS = ("claude", "codex")
 
 
-def attempt_path(root: str | None = None) -> str:
-    return os.path.join(root or limits_dir(), "claude-api.last")
+def api_path(root: str | None = None, provider: str = "claude") -> str:
+    return os.path.join(root or limits_dir(), f"{provider}-api.jsonl")
 
 
-def last_attempt(root: str | None = None) -> tuple[float | None, str | None]:
+def attempt_path(root: str | None = None, provider: str = "claude") -> str:
+    return os.path.join(root or limits_dir(), f"{provider}-api.last")
+
+
+def latest_codex_reading(root: str | None = None) -> dict | None:
+    """The newest ChatGPT reading the Codex usage endpoint stored, plans-shaped, or None."""
+    record = _last_reading(api_path(root, "codex"))
+    if record is None or not isinstance(record.get("ts"), (int, float)):
+        return None
+    return _entry("ChatGPT", record)
+
+
+def last_attempt(
+    root: str | None = None, provider: str = "claude"
+) -> tuple[float | None, str | None]:
     """When the endpoint was last tried, and the error it gave (or None)."""
     try:
-        with open(attempt_path(root), encoding="utf-8") as fh:
+        with open(attempt_path(root, provider), encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, ValueError):
         return None, None
@@ -92,13 +108,19 @@ def last_attempt(root: str | None = None) -> tuple[float | None, str | None]:
     return ts, error if isinstance(error, str) and error else None
 
 
-def mark_attempt(now: float, error: str | None, root: str | None = None) -> None:
-    path = attempt_path(root)
+def mark_attempt(
+    now: float, error: str | None, root: str | None = None, provider: str = "claude"
+) -> None:
+    path = attempt_path(root, provider)
     tmp = ""
     try:
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         with tempfile.NamedTemporaryFile(
-            "w", encoding="utf-8", dir=os.path.dirname(path), prefix=".claude-api-", delete=False
+            "w",
+            encoding="utf-8",
+            dir=os.path.dirname(path),
+            prefix=f".{provider}-api-",
+            delete=False,
         ) as fh:
             tmp = fh.name
             json.dump({"ts": round(now, 3), "error": error}, fh)
@@ -108,9 +130,11 @@ def mark_attempt(now: float, error: str | None, root: str | None = None) -> None
             os.unlink(tmp)
 
 
-def append_reading(limits: dict, tier: str | None, now: float, root: str | None = None) -> None:
+def append_reading(
+    limits: dict, tier: str | None, now: float, root: str | None = None, provider: str = "claude"
+) -> None:
     """Keep one reading: ``limits`` maps "5h"/"7d" to ``[used_pct, resets_at]``."""
-    path = api_path(root)
+    path = api_path(root, provider)
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     with contextlib.suppress(OSError):
         if os.path.getsize(path) >= READINGS_MAX_BYTES:

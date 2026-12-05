@@ -139,36 +139,44 @@ def update_star_request(
         return action == "launch" and request["launches"] >= 3 and now >= remind_after, ""
 
 
-CLAUDE_USAGE_KEY = "claude_usage_api"
-CLAUDE_USAGE_ASK_KEY = "claude_usage_ask_after"
-CLAUDE_USAGE_SNOOZE = 7 * 24 * 60 * 60
+# The plan-limits opt-in, per provider. "claude_usage_api" is the key the Plans
+# feature already uses, so a yes given there carries over.
+USAGE_KEYS = {"claude": "claude_usage_api", "codex": "codex_usage_api"}
+USAGE_ASK_KEY = "plan_limits_ask_after"
+USAGE_SNOOZE = 7 * 24 * 60 * 60
 
 
-def read_claude_usage(path: str | None = None) -> bool | None:
-    """The saved choice for the Claude usage endpoint: True, False, or None (not asked)."""
+def read_usage_choices(path: str | None = None) -> dict[str, bool | None]:
+    """Each provider's saved choice: True, False, or None (never answered)."""
     data, readable = read_state(path or state_path())
-    value = data.get(CLAUDE_USAGE_KEY) if readable else None
-    return value if isinstance(value, bool) else None
+    out: dict[str, bool | None] = {}
+    for provider, key in USAGE_KEYS.items():
+        value = data.get(key) if readable else None
+        out[provider] = value if isinstance(value, bool) else None
+    return out
 
 
-def claude_usage_ask_due(path: str | None = None, *, now: float | None = None) -> bool:
-    """Whether the opt-in may be offered: never answered and not snoozed."""
+def usage_ask_due(path: str | None = None, *, now: float | None = None) -> bool:
+    """Whether "remind me later" has run out (or was never chosen)."""
     data, readable = read_state(path or state_path())
-    if not readable or isinstance(data.get(CLAUDE_USAGE_KEY), bool):
+    if not readable:
         return False
-    after = data.get(CLAUDE_USAGE_ASK_KEY, 0)
+    after = data.get(USAGE_ASK_KEY, 0)
     if type(after) not in (int, float) or not math.isfinite(after):
         after = 0
     return (time.time() if now is None else now) >= after
 
 
-def update_claude_usage(choice: str, path: str | None = None, *, now: float | None = None) -> str:
-    """Record "on", "off" or "later" under the state lock; returns an error word, or "".
+def update_usage(
+    choice: str, providers, path: str | None = None, *, now: float | None = None
+) -> str:
+    """Record "on", "off" or "later" for ``providers``; returns an error word, or "".
 
     Only an explicit user action calls this, never the exit-time save or MCP, because
-    "on" lets OpenTab use Claude Code's login.
+    "on" lets OpenTab use a harness's login.
     """
-    if choice not in ("on", "off", "later"):
+    providers = tuple(providers)
+    if choice not in ("on", "off", "later") or any(p not in USAGE_KEYS for p in providers):
         return "invalid operation"
     now = time.time() if now is None else now
     path = path or state_path()
@@ -177,11 +185,10 @@ def update_claude_usage(choice: str, path: str | None = None, *, now: float | No
         if not readable:
             return "unreadable"
         if choice == "later":
-            data.pop(CLAUDE_USAGE_KEY, None)
-            data[CLAUDE_USAGE_ASK_KEY] = now + CLAUDE_USAGE_SNOOZE
+            data[USAGE_ASK_KEY] = now + USAGE_SNOOZE
         else:
-            data[CLAUDE_USAGE_KEY] = choice == "on"
-            data.pop(CLAUDE_USAGE_ASK_KEY, None)
+            for provider in providers:
+                data[USAGE_KEYS[provider]] = choice == "on"
         return "" if _write_state(data, path) else "unwritable"
 
 

@@ -344,7 +344,11 @@ REGISTRY: tuple[Context, ...] = (
             Action("prices", ("P",), "the price table, floating above"),
             Action("range", ("R",), "set the date range"),
             Action("reload", ("r",), "reload the data, and Claude's limits when they are on"),
-            Action("claude_usage", ("a",), "turn Claude's live limits on (asks first) or off"),
+            Action(
+                "plan_limits",
+                ("a",),
+                "turn live Claude / ChatGPT plan limits on (asks first) or off",
+            ),
             Action("api_prices", ("$",), "price subscription usage at API list rates"),
             Action("help", ("?",), "the cheat sheet, floating above"),
             Action("conversation_search", ("ctrl-f",), "search retained conversation text"),
@@ -750,8 +754,8 @@ REGISTRY: tuple[Context, ...] = (
         ),
     ),
     Context(
-        "prompt.claude-usage",
-        "Home's one-time 'show Claude's limits?' prompt (other keys are swallowed).",
+        "prompt.plan-limits",
+        "Home's one-time 'show your plan limits?' prompt (other keys are swallowed).",
         None,
         (
             Action("accept", ("y", "Y", "enter"), "turn on and read now"),

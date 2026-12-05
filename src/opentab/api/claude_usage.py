@@ -1,7 +1,7 @@
 """Opt-in Claude limit readings from Anthropic's usage endpoint.
 
 The one place OpenTab uses a credential. It stays off until the user says yes to the
-prompt on Home (or presses ``a`` there). Then OpenTab reads Claude Code's own login
+plan-limits prompt on Home (or presses ``a`` there). Then OpenTab reads Claude Code's own login
 token at call time, at most every five minutes on its own and on ``r``. It sends the token to
 ``api.anthropic.com`` and nowhere else, and keeps only the two percentages, their reset
 times and the plan tier. The token is never stored, logged, cached, exported or put in
@@ -33,6 +33,7 @@ MIN_INTERVAL = 300
 # A manual refresh may go sooner, but not on every key press.
 MANUAL_INTERVAL = 60
 TIMEOUT = 10
+PROVIDER = "claude"
 _LIMITS = {"five_hour": "5h", "seven_day": "7d"}
 
 
@@ -177,7 +178,7 @@ def _epoch(value) -> float | None:
 
 def due(now: float | None = None, *, manual: bool = False, root: str | None = None) -> bool:
     """Whether a fetch may go now: five minutes after the last try, one when asked."""
-    last, _error = plan_readings.last_attempt(root)
+    last, _error = plan_readings.last_attempt(root, PROVIDER)
     now = time.time() if now is None else now
     return last is None or now - last >= (MANUAL_INTERVAL if manual else MIN_INTERVAL)
 
@@ -200,12 +201,12 @@ def refresh(
         if not values:
             raise UsageError("usage endpoint returned no 5-hour or weekly window")
     except UsageError as exc:
-        plan_readings.mark_attempt(now, str(exc), root)
+        plan_readings.mark_attempt(now, str(exc), root, PROVIDER)
         return str(exc)
     except Exception as exc:  # a thread must not die silently with the reason
         message = f"usage read failed: {type(exc).__name__}"
-        plan_readings.mark_attempt(now, message, root)
+        plan_readings.mark_attempt(now, message, root, PROVIDER)
         return message
-    plan_readings.mark_attempt(now, None, root)
-    plan_readings.append_reading(values, claude_tier(), now, root)
+    plan_readings.mark_attempt(now, None, root, PROVIDER)
+    plan_readings.append_reading(values, claude_tier(), now, root, PROVIDER)
     return None
