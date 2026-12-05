@@ -360,6 +360,7 @@ REGISTRY: tuple[Context, ...] = (
             Action("help", ("?",), "the cheat sheet, floating above"),
             Action("conversation_search", ("ctrl-f",), "search retained conversation text"),
             Action("whats_new", ("W",), "what's new in this release, floating above"),
+            Action("notices", ("N",), "notifications — reread the toasts that faded"),
             Action("theme", ("C",), "colour theme picker"),
             Action("harness", ("H",), "harness picker / fleet filter"),
             Action("machine", ("M",), "machine filter (fleet)"),

@@ -1014,9 +1014,9 @@ def _apply_start(app, args, use_state: bool, landing: bool = True) -> None:
     """Pick the start tab: --start, then `start` in the config file, then state.json's
     older home_on_start (true: Home; false: the explorer in the mode used last)."""
     configured, warning = config_store.start_view(config_store.read_config())
-    start = getattr(args, "start", None) or configured
-    app.start_view = start or ("home" if app.home_on_start else "last")
-    app.config_writable = use_state and not app.store.demo
+    app.saved_start_view = configured or ("home" if app.home_on_start else "last")
+    app.start_view = getattr(args, "start", None) or app.saved_start_view
+    app.config_writable = use_state
     if warning:
         app.notify(warning, "error")
     if not landing:  # --goto lands on its session; the start tab still sets the Esc top

@@ -615,7 +615,8 @@ class App:
         # without either, state.json's older `home_on_start` does (kept as it was read).
         self.home_on_start = True
         self.start_view = "home"
-        self.config_writable = False  # main() allows it outside demo and --no-state
+        self.saved_start_view = self.start_view  # excludes a one-launch --start override
+        self.config_writable = False  # CLI state policy; recheck current demo mode on writes
         self.home_index = 0
         self.home_chart_day = home_views.CHART_DAYS - 1  # the chart cursor starts on today
         self._home_return = False
@@ -1710,6 +1711,8 @@ class App:
             self.open_conversation_search()
         elif act == "whats_new":
             self.open_whats_new()
+        elif act == "notices":
+            self.open_notices()
         elif act == "theme":
             self.open_theme_menu()
         elif act == "harness":
@@ -2256,11 +2259,13 @@ class App:
         """! on a tab: OpenTab starts on this tab, saved as `start` in the config file."""
         tab = self.current_strip_tab()
         label = dict((key, lbl) for lbl, key in self.strip_tab_list()).get(tab, tab)
-        if self.start_view == tab:
+        writable = self.config_writable and not self.store.demo
+        if (self.saved_start_view if writable else self.start_view) == tab:
+            self.start_view = tab
             self.notify(f"OpenTab already starts on {label}")
             return
-        self.start_view = tab
-        if not self.config_writable:
+        if not writable:
+            self.start_view = tab
             self.notify(f"OpenTab starts on {label} for now (settings aren't saved here)")
             return
         try:
@@ -2268,6 +2273,7 @@ class App:
         except OSError as exc:
             self.notify(f"could not save the start tab: {exc}", "error")
             return
+        self.saved_start_view = self.start_view = tab
         self.notify(f"OpenTab starts on {label} · start = {tab} in {short_path(path, 48)}")
 
     def switch_browse_mode(self, mode: str) -> None:
@@ -9020,7 +9026,8 @@ class App:
             self.notify(f"keymap: {w}", "error")
             self._mark_toasts_shown()  # stack: each problem is its own line in N
         plural = "s" if len(warns) != 1 else ""
-        notices = self.keymap.label("main", "notices") or "the notices list"
+        context = "home" if self.overlay_top == "home" else "main"
+        notices = self.keymap.label(context, "notices") or "the notices list"
         self.notify(f"keymap: {len(warns)} problem{plural} — press {notices} for the list", "error")
         return True
 
