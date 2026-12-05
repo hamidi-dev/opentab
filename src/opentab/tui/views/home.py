@@ -145,7 +145,15 @@ def widget_order(saved: object) -> tuple[Slot, ...]:
 
 def save_widget_order(order: Sequence[Slot], saved: object) -> list[dict]:
     """The `home_widgets` list to store: this order, then unknown entries kept as found."""
-    known = [{"widget": k, "show": bool(on), "size": size} for k, on, size in order]
+    # A known entry keeps any field this version does not write (a newer one's).
+    found = {
+        e["widget"]: e
+        for e in reversed(saved if isinstance(saved, list) else ())
+        if isinstance(e, dict) and isinstance(e.get("widget"), str)
+    }
+    known = [
+        {**found.get(k, {}), "widget": k, "show": bool(on), "size": size} for k, on, size in order
+    ]
     keep = [
         e
         for e in (saved if isinstance(saved, list) else ())
@@ -625,7 +633,14 @@ def plan_gauges(report: Mapping | None, now: float) -> tuple[PlanGauge, ...]:
         week, approx, week_reset, week_lim = read("7d")
         short, _approx, short_reset, _short_lim = read("5h")
         month, _approx, month_reset, month_lim = read("month")
-        if week is None and short is None and month is None and not (week_reset or month_reset):
+        # A window whose reset has passed still shows ("reset"): a 5h-only plan must
+        # not drop out of PLANS between its reset and the next reading.
+        if (
+            week is None
+            and short is None
+            and month is None
+            and not (week_reset or short_reset or month_reset)
+        ):
             continue
         runs_out = ""
         hits = _epoch(((week_lim or {}).get("pace") or {}).get("hits_limit_at"))
@@ -1072,8 +1087,9 @@ def _chart(
     # Axis: the first date at the left, "today" under the last bar, ▲ under the cursor.
     axis = [" "] * (days * pitch)
     first = (c.now.date() - timedelta(days=days - 1)).strftime("%m-%d")
-    axis[: len(first)] = first
     mark = cursor * pitch + bar_w // 2
+    if mark >= len(first):  # the cursor on the oldest days: ▲ alone, the date gives way
+        axis[: len(first)] = first
     end = len(axis) - (pitch - bar_w)
     if mark >= end - 6:
         end = mark - 1  # the cursor sits on the last days: "today" moves left of it
@@ -1128,7 +1144,8 @@ def _lane_window(lanes: Sequence[Lane], now: datetime) -> tuple[float, float]:
     midnight = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     first = min((t for lane in lanes for t in lane.times if t >= midnight), default=end)
     # From the day's first request, not the whole hour: no empty run before it.
-    return max(midnight, min(first, end - LANE_MIN_SPAN)), end
+    start = max(midnight, min(first, end - LANE_MIN_SPAN))
+    return start, max(end, start + 1)  # exactly midnight: a one-second axis, not a zero one
 
 
 def _today_tile(
@@ -1590,7 +1607,8 @@ def _layout(
                 )
             for row, col, length, role in tile.spans:
                 spans.append(Span(base + 1 + row, x0 + 2 + col, length, role))
-            spans.append(Span(base, x0 + 3, display_width(tile.title), "title"))
+            title_w = min(display_width(tile.title), max(1, tile.width - 5))  # as render() cuts it
+            spans.append(Span(base, x0 + 3, title_w, "title"))
             boxes.append(
                 Box(tile.panel, base, base + height - 1, x0, x0 + tile.width - 1, tile.key)
             )

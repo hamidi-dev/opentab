@@ -626,6 +626,7 @@ class App:
         self.home_widgets: list = []
         self.home_widget_menu = False
         self.home_widget_menu_index = 0
+        self._home_index_before_menu = 0
         self.home_widget_draft: list[home_views.Slot] = []
         # The widget + maximised to fill Home, or None for the grid. Not saved: it is a
         # look at one panel's full data, and the next launch opens on the grid.
@@ -1472,7 +1473,17 @@ class App:
         was, self.home_zoom = self.home_zoom, widget
         items = self.home_items()
         same = (before.kind, before.key) if before is not None else None
-        match = next((i for i, it in enumerate(items) if (it.kind, it.key) == same), None)
+        # One session can be a NOW row, a TODAY lane and an alert: the same panel first.
+        match = next(
+            (
+                i
+                for i, it in enumerate(items)
+                if before is not None and (it.kind, it.key, it.panel) == (*same, before.panel)
+            ),
+            None,
+        )
+        if match is None:
+            match = next((i for i, it in enumerate(items) if (it.kind, it.key) == same), None)
         if match is None:  # that cell is gone: the first one of the panel in question
             target, shown = widget or was, self.home_shown_widgets()
             panel = shown.index(target) + 1 if target in shown else None
@@ -1489,6 +1500,12 @@ class App:
         self.home_widget_draft = list(self.home_widget_order())
         self.home_widget_menu_index = 0
         self.home_widget_menu = True
+        self._home_index_before_menu = self.home_index  # the preview may clamp it
+
+    def close_home_widget_menu(self) -> None:
+        """Drop the draft and put the cursor back where the unclamped grid had it."""
+        self.home_widget_menu = False
+        self.home_index = self._home_index_before_menu
 
     def handle_home_widget_menu_key(self, key: int | str) -> bool:
         if key == 3:  # Ctrl-C still quits
@@ -1496,7 +1513,7 @@ class App:
         act = self.keymap.action("menu.home", key)
         draft, i = self.home_widget_draft, self.home_widget_menu_index
         if act == "cancel":
-            self.home_widget_menu = False
+            self.close_home_widget_menu()
         elif act in ("down", "up", "first", "last"):
             step = {"down": i + 1, "up": i - 1, "first": 0, "last": len(draft) - 1}[act]
             self.home_widget_menu_index = step % len(draft)
@@ -11210,7 +11227,7 @@ class App:
             elif down:
                 self.home_widget_menu_index = (self.home_widget_menu_index + 1) % n
             elif click or double:
-                self.home_widget_menu = False  # click cancels, the draft is dropped (like Esc)
+                self.close_home_widget_menu()  # click cancels, the draft is dropped (like Esc)
             return True
         if self.tag_menu:
             entries = self.tag_menu_entries()

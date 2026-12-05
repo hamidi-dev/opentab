@@ -36,7 +36,8 @@ def _parse(line: str) -> tuple[str, str] | None:
 def read_config(path: str | None = None) -> dict[str, str]:
     """The settings as a dict; empty when the file is missing or unreadable."""
     try:
-        with open(path or config_path(), encoding="utf-8") as fh:
+        # -sig: an editor that saved a BOM must not hide the first key.
+        with open(path or config_path(), encoding="utf-8-sig") as fh:
             lines = fh.readlines()
     except (OSError, UnicodeDecodeError):
         return {}
@@ -68,7 +69,7 @@ def set_value(key: str, value: str, path: str | None = None) -> str:
     # Locked like state.json: two OpenTabs saving different keys must not lose one.
     with _locked(path):
         try:
-            with open(path, encoding="utf-8") as fh:
+            with open(path, encoding="utf-8-sig") as fh:
                 lines = fh.readlines()
         except FileNotFoundError:
             lines = [HEADER]

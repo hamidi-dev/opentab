@@ -137,7 +137,15 @@ def readings(payload: dict) -> dict[str, list]:
         pct = window.get("used_percent")
         if not isinstance(pct, (int, float)) or isinstance(pct, bool):
             continue
-        name = _BY_SECONDS.get(window.get("limit_window_seconds"), fallback)
+        seconds = window.get("limit_window_seconds")
+        if isinstance(seconds, (int, float)) and not isinstance(seconds, bool):
+            # A window of another length (a monthly team quota) is not a 5h or 7d
+            # meter: skip it, as the rollout parser does, rather than mislabel it.
+            name = _BY_SECONDS.get(seconds)
+            if name is None:
+                continue
+        else:
+            name = fallback  # no length given: the slot says which window it is
         reset = window.get("reset_at")
         reset = (
             float(reset)

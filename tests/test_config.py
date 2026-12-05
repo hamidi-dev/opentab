@@ -65,3 +65,15 @@ def test_set_value_holds_the_lock_so_a_concurrent_save_keeps_both_keys():
             first.join(2)
         settings = config.read_config(path)
         assert settings["start"] == "time" and settings["future"] == "kept", settings
+
+
+def test_a_bom_from_an_editor_does_not_hide_the_first_key():
+    with tempfile.TemporaryDirectory() as root:
+        path = os.path.join(root, "config")
+        with open(path, "w", encoding="utf-8-sig") as fh:
+            fh.write("start = projects\n")
+        assert config.read_config(path) == {"start": "projects"}
+        config.set_value("start", "home", path)
+        assert config.read_config(path) == {"start": "home"}  # replaced, not appended
+        with open(path, encoding="utf-8-sig") as fh:
+            assert fh.read().count("start =") == 1

@@ -1,6 +1,7 @@
 import functools
 import json
 import os
+import re
 import tempfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -670,15 +671,15 @@ def test_start_comes_from_the_flag_then_the_config_then_the_old_state_flag():
             app = app_with([])
             app.home_on_start = old
             args = ot.parse_args(["--no-state"] + (["--start", flag] if flag else []))
-            _apply_start(app, args, True)
-            return app.start_view, app.home, app.browse_mode, app.notice
+            warning = _apply_start(app, args, True)
+            return app.start_view, app.home, app.browse_mode, warning
 
     assert started()[:2] == ("home", True)
     assert started(old=False)[:2] == ("last", False)
     assert started(conf="projects")[:3] == ("projects", False, "projects")
     assert started(flag="machines", conf="projects")[:3] == ("machines", False, "machines")
-    view, home, _mode, notice = started(conf="nowhere")
-    assert (view, home) == ("home", True) and "start = nowhere" in notice
+    view, home, _mode, warning = started(conf="nowhere")
+    assert (view, home) == ("home", True) and "start = nowhere" in warning
 
 
 def test_bang_saves_the_start_tab_even_when_a_launch_override_matches_it():
@@ -1383,6 +1384,20 @@ def test_a_click_while_the_e_picker_is_open_cancels_it_instead_of_reaching_home(
     assert app.home and not app.home_widget_menu and app.home_widgets == []
 
 
+def test_a_click_cancelling_the_picker_restores_the_clamped_cursor_too():
+    app = _home_app()
+    _draw(app, 30, 130)
+    app.home_index = before = len(app.home_items()) - 1
+    app.handle_key(None, ord("e"))
+    for _ in range(3):
+        app.handle_key(None, ord("j"))
+        app.handle_key(None, ord(" "))
+    _draw(app, 30, 130)
+    with patch.object(ot.curses, "getmouse", return_value=(0, 0, 0, 0, ot.curses.BUTTON1_CLICKED)):
+        app.handle_mouse()
+    assert not app.home_widget_menu and app.home_index == before
+
+
 def test_a_long_range_label_stays_inside_its_panel_header():
     cockpit = _cockpit(range_label="since 2026-01-01 until 2026-12-03")
     for width in (80, 120, 140):
@@ -1483,3 +1498,91 @@ def test_a_turns_limits_off_even_when_no_login_was_detected():
     app = _limits_app({}, claude="on")  # on from before; no login found this start
     app.handle_key(None, ord("a"))
     assert state.read_usage_choices()["claude"] is False and not app.usage_prompt
+
+
+def test_saving_the_picker_keeps_fields_a_newer_version_wrote():
+    saved = [{"widget": "days", "show": True, "size": "2/3", "min_rows": 8}]
+    order = home_views.widget_order(saved)
+    kept = home_views.save_widget_order(order, saved)
+    days = next(e for e in kept if e["widget"] == "days")
+    assert days["min_rows"] == 8 and days["size"] == "2/3"
+
+
+def test_esc_on_the_picker_puts_back_a_cursor_the_preview_clamped():
+    app = _home_app()
+    _draw(app, 40, 130)
+    app.home_index = len(app.home_items()) - 1  # the last cell of the full grid
+    before = app.home_index
+    app.handle_key(None, ord("e"))
+    for _ in range(3):  # hide panels so the preview has fewer cells
+        app.handle_key(None, ord("j"))
+        app.handle_key(None, ord(" "))
+    _draw(app, 40, 130)
+    app.handle_key(None, 27)
+    assert app.home_index == before
+
+
+def test_today_at_exact_midnight_lays_out():
+    now = datetime(2026, 12, 3, 0, 0, 0)
+    lane = home_views.Lane(_session("m", now), (now.timestamp(),))
+    home_views.home_layout(_cockpit(now=now, lanes=(lane,)), 120)  # no ZeroDivisionError
+
+
+def test_the_chart_cursor_on_the_oldest_days_never_splices_the_date():
+    for day in (0, 1, 2):
+        layout = home_views.home_layout(_cockpit(chart_day=day), 80)
+        axis = next(line for line in layout.lines if "▲" in line)
+        mark = axis.index("▲")
+        first = (NOW.date() - timedelta(days=29)).strftime("%m-%d")
+        # Left of ▲ stands the whole start date or none of it; ▲ never splits it.
+        assert re.sub(r"[^0-9-]", "", axis[:mark]) in ("", first), (day, axis)
+        assert (first in axis) == (day >= 2), (day, axis)  # day 2: "mm-dd▲" fits
+
+
+def test_a_shortened_title_colours_only_its_own_tile():
+    cockpit = _cockpit(range_label="since 2024-01-01 until 2026-12-03")
+    layout = home_views.home_layout(cockpit, 120)
+    boxes = {b.panel: b for b in layout.boxes}
+    for span in (s for s in layout.spans if s.role == "title"):
+        box = next(b for b in boxes.values() if b.top == span.line and b.left + 3 == span.column)
+        assert span.column + span.length <= box.right, span
+
+
+def test_a_five_hour_only_plan_stays_in_plans_after_its_reset():
+    now = NOW.timestamp()
+    report = {
+        "plans": [
+            {"tier": "plus", "limits": [{"limit": "5h", "used_pct": 40, "resets_at": now - 60}]}
+        ]
+    }
+    (gauge,) = home_views.plan_gauges(report, now)
+    layout = home_views.home_layout(_cockpit(plans=(gauge,)), 140)
+    assert any("PLANS" in line for line in layout.lines)
+
+
+def test_one_session_in_three_panels_keeps_the_cell_the_cursor_was_on():
+    app = _home_app()
+    lane_item = home_views.HomeItem(5, 2, 10, "session", "s1", panel=3)
+    now_item = home_views.HomeItem(2, 2, 10, "session", "s1", panel=1)
+    items = (now_item, lane_item)
+    with patch.object(app, "home_items", return_value=items):
+        app.home_index = 1  # the TODAY lane, not the NOW row
+        app.set_home_zoom(None)
+    assert app.home_index == 1
+
+
+def test_a_bad_start_line_ranks_below_every_other_startup_notice():
+    from opentab.cli.main import _start_notice
+
+    for notes_ok, other, queued, shown in (
+        (True, False, "", True),
+        (False, False, "", False),  # notes loss wins
+        (True, True, "", False),  # a fleet or --goto hint wins
+        (True, False, "keymap: bad line", False),  # something else already queued
+    ):
+        app = _home_app()
+        app.notice = ""
+        if queued:
+            app.notify(queued, "error")
+        _start_notice(app, "config: start = nowhere", notes_ok=notes_ok, other_hint=other)
+        assert ("start = nowhere" in app.notice) == shown, (notes_ok, other, queued)

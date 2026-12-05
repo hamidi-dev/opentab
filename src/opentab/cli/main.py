@@ -1010,21 +1010,34 @@ def _validate_web_args(parser: argparse.ArgumentParser, args: argparse.Namespace
         )
 
 
-def _apply_start(app, args, use_state: bool, landing: bool = True) -> None:
+def _apply_start(app, args, use_state: bool, landing: bool = True) -> str:
     """Pick the start tab: --start, then `start` in the config file, then state.json's
-    older home_on_start (true: Home; false: the explorer in the mode used last)."""
+    older home_on_start (true: Home; false: the explorer in the mode used last).
+
+    Returns the config warning (or ""): the caller ranks it below the startup
+    notices that matter more, since one toast can paint and later ones replace it.
+    """
     configured, warning = config_store.start_view(config_store.read_config())
     app.saved_start_view = configured or ("home" if app.home_on_start else "last")
     app.start_view = getattr(args, "start", None) or app.saved_start_view
     app.config_writable = use_state
-    if warning:
-        app.notify(warning, "error")
     if not landing:  # --goto lands on its session; the start tab still sets the Esc top
-        return
+        return warning
     if app.start_view == "home":
         app.open_home()  # land on the digest; Esc goes on to the restored browse view
     elif app.start_view in app.BROWSE_MODE_KEYS:
         app.browse_mode = app.start_view
+    return warning
+
+
+def _start_notice(app, warning: str, *, notes_ok: bool, other_hint: bool) -> None:
+    """A bad `start` line ranks last: the app still opens, on the default tab.
+
+    One toast can paint and a later one replaces it, so it shows only when notes
+    loaded, no fleet or --goto hint is due, and nothing else is queued.
+    """
+    if warning and notes_ok and not other_hint and not app.notice:
+        app.notify(warning, "error")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -2364,7 +2377,7 @@ def _run(args: argparse.Namespace) -> int:
     # first, then a fleet import that silently dropped what the user named, then a
     # goto that matched nothing (which still lands you in a usable TUI).
     fleet_hint = getattr(store, "fleet_warning", "")
-    _apply_start(app, args, use_state, landing=goto is None)
+    start_warning = _apply_start(app, args, use_state, landing=goto is None)
     if goto is not None:
         # goto_session clears a narrowed range that hides the target; no screen is needed.
         app.goto_session(goto[1], tab=getattr(args, "tab", None))
@@ -2378,6 +2391,7 @@ def _run(args: argparse.Namespace) -> int:
         app.notify(fleet_hint, "error")
     elif goto_hint and notes_ok:
         app.notify(goto_hint, "error")
+    _start_notice(app, start_warning, notes_ok=notes_ok, other_hint=bool(fleet_hint or goto_hint))
     curses.wrapper(app.run)
     if use_state and not app.store.demo:
         save_state(app)
