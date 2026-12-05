@@ -28,6 +28,7 @@ from opentab.accounting.pricing import (
     refresh_model_prices,
 )
 from opentab.demo import DEMO_CATEGORIES, demo_config, demo_machine
+from opentab.persistence import config as config_store
 from opentab.persistence import paths
 from opentab.persistence.state import apply_state, load_state, save_state
 from opentab.presentation import themes
@@ -324,6 +325,13 @@ def _add_legacy_command_flags(parser: argparse.ArgumentParser) -> None:
         "subagents, turns, tools, or context (case-insensitive; a tab the session's "
         "backend doesn't have keeps Overview and says so). Implies --goto of the "
         "current directory when --goto is absent",
+    )
+    parser.add_argument(
+        "--start",
+        choices=config_store.START_VIEWS,
+        default=None,
+        help="start on this tab for this launch: home, time, projects, harnesses or "
+        "machines (overrides `start` in ~/.config/opentab/config; `!` on a tab sets that)",
     )
     parser.add_argument(
         "--export",
@@ -1000,6 +1008,23 @@ def _validate_web_args(parser: argparse.ArgumentParser, args: argparse.Namespace
             "web: --html writes a static file and cannot be combined with "
             + "/".join(explicit_server_flags)
         )
+
+
+def _apply_start(app, args, use_state: bool, landing: bool = True) -> None:
+    """Pick the start tab: --start, then `start` in the config file, then state.json's
+    older home_on_start (true: Home; false: the explorer in the mode used last)."""
+    configured, warning = config_store.start_view(config_store.read_config())
+    start = getattr(args, "start", None) or configured
+    app.start_view = start or ("home" if app.home_on_start else "last")
+    app.config_writable = use_state and not app.store.demo
+    if warning:
+        app.notify(warning, "error")
+    if not landing:  # --goto lands on its session; the start tab still sets the Esc top
+        return
+    if app.start_view == "home":
+        app.open_home()  # land on the digest; Esc goes on to the restored browse view
+    elif app.start_view in app.BROWSE_MODE_KEYS:
+        app.browse_mode = app.start_view
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -2349,8 +2374,7 @@ def _run(args: argparse.Namespace) -> int:
     # first, then a fleet import that silently dropped what the user named, then a
     # goto that matched nothing (which still lands you in a usable TUI).
     fleet_hint = getattr(store, "fleet_warning", "")
-    if goto is None and app.home_on_start:
-        app.open_home()  # land on the digest; Esc goes on to the restored browse view
+    _apply_start(app, args, use_state, landing=goto is None)
     if goto is not None:
         # goto_session clears a narrowed range that hides the target; no screen is needed.
         app.goto_session(goto[1], tab=getattr(args, "tab", None))

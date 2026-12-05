@@ -1,6 +1,6 @@
 """XDG Base Directory resolution for opentab's own files.
 
-    config   $XDG_CONFIG_HOME   ~/.config        keymap.conf, launcher, remotes.json
+    config   $XDG_CONFIG_HOME   ~/.config        config, keymap.conf, launcher, remotes.json
     state    $XDG_STATE_HOME    ~/.local/state   state.json  (regenerable UI prefs)
     data     $XDG_DATA_HOME     ~/.local/share   notes.json  (authored, never pruned)
     cache    $XDG_CACHE_HOME    ~/.cache         warm-start cache, prices.json, remotes/

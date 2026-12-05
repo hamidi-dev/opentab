@@ -95,6 +95,7 @@ from opentab.demo import (
     demo_title,
     demo_turn_content,
 )
+from opentab.persistence import config as config_store
 from opentab.persistence import plan_readings
 from opentab.persistence.notes import notes_path, read_notes, update_note
 from opentab.persistence.session_tags import MAX_BULK_SESSIONS, TagError, label_key, normalize_label
@@ -609,7 +610,12 @@ class App:
         self.trends = False
         # Home: the landing digest. Its rows jump into existing views; leaving the view
         # a Home row opened (Esc out to browse) brings Home back.
+        # Where OpenTab starts: "home", a browse mode, or "last" (the explorer in the
+        # mode used last). --start, then `start` in the config file, decide it;
+        # without either, state.json's older `home_on_start` does (kept as it was read).
         self.home_on_start = True
+        self.start_view = "home"
+        self.config_writable = False  # main() allows it outside demo and --no-state
         self.home_index = 0
         self.home_chart_day = home_views.CHART_DAYS - 1  # the chart cursor starts on today
         self._home_return = False
@@ -1680,10 +1686,7 @@ class App:
         elif act == "quit":
             return False
         elif act == "toggle_start":
-            self.home_on_start = not self.home_on_start
-            self.notify(
-                "OpenTab opens on Home" if self.home_on_start else "startup lands in browse"
-            )
+            self.start_here()
         elif act in ("mode_time", "mode_projects", "mode_harnesses", "mode_machines"):
             self.home = False
             self.set_browse_mode(act[len("mode_") :])
@@ -2245,6 +2248,27 @@ class App:
     def strip_tab_list(self) -> list[tuple[str, str]]:
         """The tab strip under the header: Home first, then the browse modes."""
         return [("Home", "home"), *self.mode_tab_list()]
+
+    def current_strip_tab(self) -> str:
+        return "home" if self.home else self.browse_mode
+
+    def start_here(self) -> None:
+        """! on a tab: OpenTab starts on this tab, saved as `start` in the config file."""
+        tab = self.current_strip_tab()
+        label = dict((key, lbl) for lbl, key in self.strip_tab_list()).get(tab, tab)
+        if self.start_view == tab:
+            self.notify(f"OpenTab already starts on {label}")
+            return
+        self.start_view = tab
+        if not self.config_writable:
+            self.notify(f"OpenTab starts on {label} for now (settings aren't saved here)")
+            return
+        try:
+            path = config_store.set_value("start", tab)
+        except OSError as exc:
+            self.notify(f"could not save the start tab: {exc}", "error")
+            return
+        self.notify(f"OpenTab starts on {label} · start = {tab} in {short_path(path, 48)}")
 
     def switch_browse_mode(self, mode: str) -> None:
         self.set_browse_mode(mode)
@@ -10453,6 +10477,9 @@ class App:
                     )
                 self.change_side_by_side = not self.change_side_by_side
             return True
+        if act == "toggle_start":
+            self.start_here()  # this mode becomes where OpenTab starts
+            return True
         if act == "maximize":
             # In browse, + drills in like Enter (its old alias); once the detail is
             # the active pane it becomes lazygit's screen-mode key: toggle between
@@ -10652,7 +10679,7 @@ class App:
             if self.view == "browse":
                 # The explorer's top level: one more step up is Home, the top of the
                 # ladder -- unless the user chose to start in the explorer instead.
-                if self.home_on_start:
+                if self.start_view == "home":
                     self.open_home()
                 return True
             self.drill_out()  # session -> zoom -> browse

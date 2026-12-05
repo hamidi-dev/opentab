@@ -202,6 +202,9 @@ REGISTRY: tuple[Context, ...] = (
             Action("mode_projects", ("p",), "Projects browse mode"),
             Action("mode_harnesses", ("u",), "Harnesses browse mode"),
             Action("mode_machines", ("m",), "Machines browse mode"),
+            Action(
+                "toggle_start", ("!",), "start OpenTab on this mode (`start` in the config file)"
+            ),
             Action("maximize", ("+",), "maximize / restore the detail pane"),
             Action("sort", ("s", "S"), "sort this list"),
             Action("sort_reverse", ("~",), "reverse the sort order of this list"),
@@ -339,7 +342,7 @@ REGISTRY: tuple[Context, ...] = (
             Action("launch", ("L",), "resume the selected session in its own tool"),
             Action("close", (".", "home"), "the full explorer"),
             Action("quit", ("q",), "quit"),
-            Action("toggle_start", ("!",), "open on Home at startup, or in the explorer"),
+            Action("toggle_start", ("!",), "start OpenTab on Home (`start` in the config file)"),
             Action("mode_time", ("t",), "explorer, by time"),
             Action("mode_projects", ("p",), "explorer, by project"),
             Action("mode_harnesses", ("u",), "explorer, by harness"),

@@ -531,13 +531,57 @@ def test_mode_keys_leave_home_and_dot_comes_back():
     assert app.home
 
 
-def test_startup_preference_toggles_and_round_trips_through_state():
+def test_bang_makes_the_current_tab_the_start_tab_in_the_config_file():
+    from opentab.persistence import config
+
+    with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {"XDG_CONFIG_HOME": root}):
+        _bang_in(config)
+
+
+def _bang_in(config):
     app = _home_app()
+    app.config_writable = True
+    path = config.config_path()
+    os.makedirs(os.path.dirname(path))
+    with open(path, "w") as fh:
+        fh.write("# mine\ntheme = x\n")
+    app.handle_key(None, ord("!"))  # on Home, which is already the start tab
+    assert "already starts on Home" in app.notice
+    app.handle_key(None, ord("p"))  # the explorer, by project
     app.handle_key(None, ord("!"))
-    assert app.home_on_start is False
-    fresh = app_with([])
-    ot.persistence.state.apply_state(fresh, None, {"home_on_start": False})
-    assert fresh.home_on_start is False
+    assert app.start_view == "projects" and config.read_config()["start"] == "projects"
+    app.handle_key(None, ord("."))  # back to Home, and make it the start again
+    app.handle_key(None, ord("!"))
+    with open(path) as fh:
+        assert fh.read() == "# mine\ntheme = x\nstart = home\n"  # one line, edited
+    app.config_writable = False  # demo and --no-state: this session only
+    app.handle_key(None, ord("t"))
+    app.handle_key(None, ord("!"))
+    assert app.start_view == "time" and config.read_config()["start"] == "home"
+
+
+def test_start_comes_from_the_flag_then_the_config_then_the_old_state_flag():
+    from opentab.cli.main import _apply_start
+    from opentab.persistence import config
+
+    def started(flag=None, conf=None, old=True):
+        with tempfile.TemporaryDirectory() as root, patch.dict(
+            os.environ, {"XDG_CONFIG_HOME": root}
+        ):
+            if conf is not None:
+                config.set_value("start", conf)
+            app = app_with([])
+            app.home_on_start = old
+            args = ot.parse_args(["--no-state"] + (["--start", flag] if flag else []))
+            _apply_start(app, args, True)
+            return app.start_view, app.home, app.browse_mode, app.notice
+
+    assert started()[:2] == ("home", True)
+    assert started(old=False)[:2] == ("last", False)
+    assert started(conf="projects")[:3] == ("projects", False, "projects")
+    assert started(flag="machines", conf="projects")[:3] == ("machines", False, "machines")
+    view, home, _mode, notice = started(conf="nowhere")
+    assert (view, home) == ("home", True) and "start = nowhere" in notice
 
 
 def test_context_outlook_reads_fill_trend_and_turns_left():
@@ -1092,7 +1136,7 @@ def test_esc_climbs_from_the_explorer_to_home_and_stops_there():
     app.handle_key(None, 27)
     assert app.home
     app.home = False
-    app.home_on_start = False  # starting in the explorer makes it the top
+    app.start_view = "time"  # starting in the explorer makes it the top
     app.handle_key(None, 27)
     assert not app.home and app.view == "browse"
 

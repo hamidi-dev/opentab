@@ -1245,11 +1245,21 @@ KEYS: tuple[Key, ...] = (
         id="home-start",
         ctx="home",
         actions=("toggle_start",),
-        summary=lambda app: "start in the explorer instead"
-        if app.home_on_start
-        else "start on Home",
+        summary=lambda app: "OpenTab starts here (Home)"
+        if app.start_view == "home"
+        else "start OpenTab on Home",
         section="here",
         when=in_home,
+    ),
+    Key(
+        id="start-here",
+        ctx="main",
+        actions=("toggle_start",),
+        summary=lambda app: f"OpenTab starts on this tab ({app.browse_mode})"
+        if app.start_view == app.browse_mode
+        else "start OpenTab on this tab (`start` in the config file)",
+        section="here",
+        when=lambda app: in_main(app) and app.view == "browse",
     ),
     Key(
         id="home-close",
@@ -1502,7 +1512,7 @@ KEYS: tuple[Key, ...] = (
         else "step back out — session → zoom → browse",
         section="nav",
         # In the explorer's top level Esc climbs to Home, unless startup skips Home.
-        when=lambda app: in_main(app) and (app.view != "browse" or app.home_on_start),
+        when=lambda app: in_main(app) and (app.view != "browse" or app.start_view == "home"),
         chip=lambda app: "Home"
         if app.view == "browse"
         else "executions"
