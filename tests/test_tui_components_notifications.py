@@ -19,7 +19,7 @@ def test_live_cards_stack_newest_first_and_truncate_by_cells():
         release_key="W",
     )
     assert [card.kind for card in cards] == ["warn", "success"]
-    assert cards[0].y == 3 and cards[1].y == cards[0].y + cards[0].height + 1
+    assert cards[0].y == 0 and cards[1].y == cards[0].y + cards[0].height + 1
     assert len(cards[0].lines) == 4 and cards[0].lines[-1].endswith("…")
     assert all(display_width(line) <= cards[0].width - 6 for line in cards[0].lines)
 

@@ -580,9 +580,9 @@ def test_release_toast_uses_an_accent_frame_and_highlights_the_shortcut():
     text = screen_text(screen)
     assert f"NEW IN v{ot.__version__}" in text
     assert "Press W to see what's new" in text
-    assert screen.cells[(5, 41)] == "W"
-    assert screen.attrs[(5, 41)] == (6 << 8) | ot.curses.A_BOLD | ot.curses.A_REVERSE
-    assert screen.attrs[(5, 35)] == 0  # Body stays readable, not a solid accent block.
+    assert screen.cells[(2, 41)] == "W"
+    assert screen.attrs[(2, 41)] == (6 << 8) | ot.curses.A_BOLD | ot.curses.A_REVERSE
+    assert screen.attrs[(2, 35)] == 0  # Body stays readable, not a solid accent block.
     assert app.renderer.TOAST_STYLE["info"][0] == 4
 
 
@@ -3071,12 +3071,13 @@ def test_draw_toasts_paints_stacked_top_right_cards():
     assert "copied: ses_42" in text and "Done" in text  # success card: header + message
     assert "disk on fire" in text and "Error" in text  # error card: header + message
     assert "✓" in text and "✕" in text  # per-kind sigils
-    # Compact framed cards (newest on top), below the header hline (row 2)
-    # and clear of the footer; a 1-row gap separates them.
+    # Compact framed cards (newest on top), the first titled on the header line;
+    # a 1-row gap separates them.
     rows = {y for (y, _x) in screen.cells}
-    assert rows == {3, 4, 5, 7, 8, 9}
+    assert rows == {0, 1, 2, 4, 5, 6}
     assert min(x for (_y, x) in screen.cells) == 32
-    assert max(x for (_y, x) in screen.cells) == 77
+    assert max(x for (_y, x), ch in screen.cells.items() if ch.strip()) == 77
+    assert screen.cells[(0, 78)] == " "  # the header badge's last cell is cleared too
     assert text.index("Error") < text.index("Done")
 
 
@@ -3094,12 +3095,12 @@ def test_toast_body_stays_normal_and_titles_keep_severity_until_expiry():
             clock[0] = app.toasts[-1].ttl - 0.1
             screen = AttrScreen(24, 80)
             app.renderer.draw_toasts(screen, 24, 80)
-            body_row = 5 if kind == "release" else 4
+            body_row = 2 if kind == "release" else 1
             assert screen.attrs[(body_row, 35)] == 0
             title_attr = (pair << 8) | ot.curses.A_BOLD
             if kind == "release":
                 title_attr |= ot.curses.A_REVERSE
-            assert screen.attrs[(3, 35)] == title_attr
+            assert screen.attrs[(0, 35)] == title_attr
     finally:
         ot.curses.color_pair = original
 
@@ -3143,9 +3144,11 @@ def test_toast_cards_wrap_wide_characters_and_fit_small_screens():
             screen = FakeScreen(height, width)
             app.renderer.draw_toasts(screen, height, width)
             assert all(0 <= y < height - 2 and 0 <= x < width for y, x in screen.cells)
-            assert all(x + ot.display_width(text) <= width - 2 for _y, x, text in writes)
+            assert all(
+                x + ot.display_width(text) <= width - 2 for _y, x, text in writes if text.strip()
+            )
             bodies = [text for _y, _x, text in writes if "界" in text]
-            if height >= 14:
+            if height >= 10:
                 assert len(bodies) == 4 and bodies[-1].endswith("…")
                 assert all(ot.display_width(text) <= min(46, width - 4) - 6 for text in bodies)
             else:

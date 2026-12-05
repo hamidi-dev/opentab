@@ -99,7 +99,9 @@ def toast_cards(
 
     max_lines = max(1, max_lines)
     cards = []
-    y = 3
+    # The title border sits on the header line, over its right-hand badge, so one
+    # card takes the header's place instead of covering the view below.
+    y = 0
     text_width = max_width - 6
     for toast in reversed(toasts):
         style = NOTIFICATION_STYLES.get(toast.kind, NOTIFICATION_STYLES["info"])
