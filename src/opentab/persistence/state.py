@@ -145,6 +145,7 @@ USAGE_KEYS = {
     "claude": "claude_usage_api",
     "codex": "codex_usage_api",
     "copilot": "copilot_usage_api",
+    "grok": "grok_usage_api",
 }
 USAGE_ASK_KEY = "plan_limits_ask_after"
 USAGE_SNOOZE = 7 * 24 * 60 * 60

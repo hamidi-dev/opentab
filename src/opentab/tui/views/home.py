@@ -830,6 +830,8 @@ def plan_gauges(report: Mapping | None, now: float) -> tuple[PlanGauge, ...]:
             "enterprise": "Enterprise",
         }
         name = "Max" if tier.startswith("claude_max") else names.get(tier, "")
+        if not name and tier.startswith("supergrok"):  # supergrok_lite -> SuperGrok Lite
+            name = " ".join(["SuperGrok", *(w.title() for w in tier.split("_")[1:])])
         name = name or str(entry.get("plan") or "plan")
         observed = _epoch(entry.get("observed_at") or (report or {}).get("observed_at"))
         if observed is None:
@@ -879,6 +881,8 @@ def plan_source_note(key: str) -> str:
         return "Claude's own meters, from OpenTab's last stored reading (usage endpoint or tap)"
     if vendor == "Copilot":
         return "Copilot's monthly premium quota, from GitHub's usage endpoint"
+    if vendor == "Grok":
+        return "Grok's weekly credit meter, from Grok's own log or its billing endpoint"
     return "the plan's own 5-hour and weekly meters"
 
 

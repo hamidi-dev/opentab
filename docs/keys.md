@@ -39,6 +39,8 @@ panel fills the screen, and `+` or `Esc` goes back to the grid on the same cell.
   GitHub Copilot shows one monthly meter for its premium quota, with what it counts
   underneath (AI credits in dollars, or premium requests), from live limits only.
   If Copilot reports no monthly quota or an unlimited quota, its meter is hidden.
+  Grok shows its SuperGrok weekly credit meter from the newest reading Grok logged
+  itself (no network call), or from live limits when that is newer.
 - **Today** (off by default, full width): one lane per session active today on a time axis. A heavy line is
   the agent working, a thin one a wait (for your reply, or a pause under two hours),
   `▲` each message you sent, `●` a session still running. `Enter` on a lane opens the
@@ -89,9 +91,9 @@ shows API-equivalent estimates marked `~` instead of a screen of `$0.00`.
 Home keeps itself current: while it is on screen it re-reads your sessions and plan
 readings every 15 seconds (every minute if that takes long), and `r` does it at once.
 A plan reading older than 30 minutes is dimmed and marked stale. Without live limits,
-ChatGPT's meters change only when Codex runs a turn and Claude's need a reading OpenTab
-stored. Live limits ask the vendors directly once you allow it: OpenTab asks once for
-each Claude Code, Codex or GitHub Copilot login it finds (Turn on, Remind me later, No
+ChatGPT's meters change only when Codex runs a turn, Grok's when Grok fetches its billing,
+and Claude's need a reading OpenTab stored. Live limits ask the vendors directly once you allow it: OpenTab asks once for
+each Claude Code, Codex, GitHub Copilot or Grok login it finds (Turn on, Remind me later, No
 thanks), then reads them when Home opens, every 5 minutes while Home is open, and on
 `r`. `a` on Home turns them on or off ([what it sends](privacy.md#live-plan-limits)).
 

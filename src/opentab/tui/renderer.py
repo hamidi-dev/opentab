@@ -7003,12 +7003,15 @@ class Renderer:
         names = " and ".join(filter(None, (", ".join(vendors[:-1]), vendors[-1])))
         # Short lines, what matters first: it must fit 80x20 with both logins listed.
         lines = [
-            (f"OpenTab can show your {names} plan limits, live.", accent),
+            (f"Live plan limits for {names}.", accent),
             ("", 0),
             ("It asks each vendor with the login your tool already has:", 0),
         ]
+        if len(asked) > 3:  # four logins fit 80x20 only without the spacer
+            del lines[1]
         for module, vendor, harness in asked:
-            url = module.USAGE_URL.split("://", 1)[-1]  # the full path fits 80 columns
+            # The full path fits 80 columns; a query string (Grok's) is left out.
+            url = module.USAGE_URL.split("://", 1)[-1].split("?", 1)[0]
             lines.append((f"  {vendor} · {harness}'s login · {url}", accent))
         lines += [
             # No blank line here: three logins must still fit 80x20 with every line.

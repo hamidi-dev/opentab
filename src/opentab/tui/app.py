@@ -84,7 +84,7 @@ from opentab.annotations import (
     rename_tag_in_query,
     tag_token_key,
 )
-from opentab.api import claude_usage, codex_usage, copilot_usage
+from opentab.api import claude_usage, codex_usage, copilot_usage, grok_usage
 from opentab.conversations.reader import ConversationError
 from opentab.demo import (
     DEMO_ALL,
@@ -969,12 +969,18 @@ class App:
         "claude": (claude_usage, "Claude", "Claude Code"),
         "codex": (codex_usage, "ChatGPT", "Codex"),
         "copilot": (copilot_usage, "Copilot", "Copilot"),
+        "grok": (grok_usage, "Grok", "Grok"),
     }
 
     def _usage_provider(self, key: str) -> str | None:
         # "plan:ChatGPT" or "plan:ChatGPT:usage" -> "codex"
         vendor = key.split(":")[1] if key.count(":") >= 1 else ""
         return next((p for p, (_m, v, _h) in self.USAGE_PROVIDERS.items() if v == vendor), None)
+
+    def _grok_dir(self) -> str:
+        # Where the Grok store reads: --grok-dir, which the CLI defaults to $GROK_HOME or
+        # ~/.grok. Like codex_dir, an app built without one reads no Grok files.
+        return getattr(getattr(self, "args", None), "grok_dir", "") or ""
 
     def _usage_live(self) -> bool:
         return not self.store.demo and not getattr(getattr(self, "args", None), "no_state", False)
@@ -993,6 +999,10 @@ class App:
                 ("claude", claude_usage.claude_tier),
                 ("codex", codex_usage.chatgpt_plan),
                 ("copilot", copilot_usage.copilot_login),
+                (
+                    "grok",
+                    lambda: grok_usage.grok_login(self._grok_dir()) if self._grok_dir() else None,
+                ),
             ):
                 try:
                     plan = reader()
@@ -1062,7 +1072,9 @@ class App:
         if not self.usage_any_on():
             logins = self.usage_logins()
             if not logins:
-                self.notify("no Claude Code, Codex or Copilot subscription login found", "error")
+                self.notify(
+                    "no Claude Code, Codex, Copilot or Grok subscription login found", "error"
+                )
                 return
             self.usage_prompt = tuple(logins)
             return
@@ -1308,16 +1320,18 @@ class App:
         if callable(reader):
             return reader()
         codex_dir = "" if self.store.demo else getattr(self.args, "codex_dir", "") or ""
+        grok_dir = "" if self.store.demo else self._grok_dir()
         # Re-read at most every 30 seconds; the same object keeps the cockpit memo warm.
-        key = (self.store.demo, codex_dir, int(time.time() // 30))
+        key = (self.store.demo, codex_dir, grok_dir, int(time.time() // 30))
         cached = getattr(self, "_home_plans_cache", None)
         if cached is not None and cached[0] == key:
             return cached[1]
         if self.store.demo:
             report = home_views.demo_plans_report(time.time())
         else:
-            # ChatGPT from the newest Codex rollout or the opt-in endpoint, whichever
-            # read later; Claude from a reading OpenTab already stored. All local.
+            # ChatGPT from the newest Codex rollout or the opt-in endpoint, and Grok from
+            # its own log or the opt-in endpoint, whichever read later; Claude from a
+            # reading OpenTab already stored. All local.
             from opentab.stores.codex import latest_codex_rate_limits
 
             plans = []
@@ -1328,6 +1342,10 @@ class App:
                 lambda: [entry] if (entry := plan_readings.latest_codex_reading()) else [],
                 lambda: [entry] if (entry := plan_readings.latest_claude_reading()) else [],
                 lambda: [entry] if (entry := plan_readings.latest_copilot_reading()) else [],
+                lambda: [entry]
+                if grok_dir and (entry := grok_usage.latest_logged_reading(grok_dir))
+                else [],
+                lambda: [entry] if (entry := plan_readings.latest_grok_reading()) else [],
             ):
                 try:
                     plans.extend(read())
