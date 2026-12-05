@@ -141,7 +141,11 @@ def update_star_request(
 
 # The plan-limits opt-in, per provider. "claude_usage_api" is the key the Plans
 # feature already uses, so a yes given there carries over.
-USAGE_KEYS = {"claude": "claude_usage_api", "codex": "codex_usage_api"}
+USAGE_KEYS = {
+    "claude": "claude_usage_api",
+    "codex": "codex_usage_api",
+    "copilot": "copilot_usage_api",
+}
 USAGE_ASK_KEY = "plan_limits_ask_after"
 USAGE_SNOOZE = 7 * 24 * 60 * 60
 

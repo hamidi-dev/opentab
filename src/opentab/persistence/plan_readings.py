@@ -3,8 +3,9 @@
 Claude Code writes its 5-hour and weekly percentages nowhere on disk. Builds with the
 Plans feature record them from the status-line tap or the opt-in usage endpoint into
 OpenTab's own state files; Home reads the newest line. The only writer is the opt-in
-usage endpoints (api/claude_usage.py, api/codex_usage.py), which keep numbers and a
-tier name per line: no credential, account name or response body reaches these files.
+usage endpoints (api/claude_usage.py, api/codex_usage.py, api/copilot_usage.py), which
+keep numbers and a tier name per line: no credential, account name or response body
+reaches these files.
 """
 
 from __future__ import annotations
@@ -54,7 +55,7 @@ def latest_claude_reading(root: str | None = None) -> dict | None:
 
 def _entry(vendor: str, newest: dict) -> dict | None:
     limits = []
-    for name in ("5h", "7d"):
+    for name in ("5h", "7d", "month"):
         value = newest["limits"].get(name)
         if not isinstance(value, (list, tuple)) or not value:
             continue
@@ -63,6 +64,9 @@ def _entry(vendor: str, newest: dict) -> dict | None:
             continue
         reset = value[1] if len(value) > 1 and isinstance(value[1], (int, float)) else None
         limits.append({"limit": name, "used_pct": float(pct), "resets_at": reset})
+    counts = newest.get("counts")
+    if limits and isinstance(counts, dict) and limits[-1]["limit"] == "month":
+        limits[-1]["counts"] = counts  # Copilot's credits or premium requests behind it
     if not limits:
         return None
     return {
@@ -73,7 +77,7 @@ def _entry(vendor: str, newest: dict) -> dict | None:
     }
 
 
-PROVIDERS = ("claude", "codex")
+PROVIDERS = ("claude", "codex", "copilot")
 
 
 def api_path(root: str | None = None, provider: str = "claude") -> str:
@@ -90,6 +94,14 @@ def latest_codex_reading(root: str | None = None) -> dict | None:
     if record is None or not isinstance(record.get("ts"), (int, float)):
         return None
     return _entry("ChatGPT", record)
+
+
+def latest_copilot_reading(root: str | None = None) -> dict | None:
+    """The newest Copilot reading the usage endpoint stored, plans-shaped, or None."""
+    record = _last_reading(api_path(root, "copilot"))
+    if record is None or not isinstance(record.get("ts"), (int, float)):
+        return None
+    return _entry("Copilot", record)
 
 
 def last_attempt(
@@ -131,15 +143,25 @@ def mark_attempt(
 
 
 def append_reading(
-    limits: dict, tier: str | None, now: float, root: str | None = None, provider: str = "claude"
+    limits: dict,
+    tier: str | None,
+    now: float,
+    root: str | None = None,
+    provider: str = "claude",
+    counts: dict | None = None,
 ) -> None:
-    """Keep one reading: ``limits`` maps "5h"/"7d" to ``[used_pct, resets_at]``."""
+    """Keep one reading: ``limits`` maps "5h"/"7d"/"month" to ``[used_pct, resets_at]``.
+
+    ``counts`` holds the numbers behind a monthly quota (unit, used, entitlement).
+    """
     path = api_path(root, provider)
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     with contextlib.suppress(OSError):
         if os.path.getsize(path) >= READINGS_MAX_BYTES:
             os.replace(path, path + ".1")
     record = {"ts": round(now, 3), "tier": tier, "limits": limits}
+    if counts:
+        record["counts"] = counts
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(fd, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(record, separators=(",", ":"), allow_nan=False) + "\n")

@@ -4491,6 +4491,7 @@ function homeDigest(ws, now) {
     const label = (p.vendor ? p.vendor + ' ' : '') + p.name;
     if (p.runs_out) alerts.push({ kind: 'note', key: 'plan:' + p.vendor, text: label + ' week runs out ' + p.runs_out });
     else if (p.short != null && p.short >= 80) alerts.push({ kind: 'note', key: 'plan:' + p.vendor, text: label + ' 5h window at ' + Math.round(p.short) + '%, resets in ' + p.short_reset });
+    else if (p.month != null && p.month >= 80) alerts.push({ kind: 'note', key: 'plan:' + p.vendor, text: label + ' month at ' + Math.round(p.month) + '%, resets in ' + p.month_reset });
   }
   for (const [harness, days, expiring] of HOME_DATA.retention)
     if (expiring > 0) alerts.push({ kind: 'note', key: 'retention:' + harness, text: harness + ' deletes history after ' + days + ' days: ' + expiring + ' session' + (expiring === 1 ? '' : 's') + ' go this week' });
@@ -4563,6 +4564,7 @@ function homeGo(cell) {
       ? 'Keep Claude Code history: set "cleanupPeriodDays" in ~/.claude/settings.json'
       : cell.key === 'plan:ChatGPT' ? "ChatGPT's own 5-hour and weekly meters, as Codex last logged them"
       : cell.key === 'plan:Claude' ? "Claude's own meters, from OpenTab's last stored reading (usage endpoint or tap)"
+      : cell.key === 'plan:Copilot' ? "Copilot's monthly premium quota, from GitHub's usage endpoint"
       : "The plan's own 5-hour and weekly meters";
   }
 }
@@ -4730,12 +4732,15 @@ function renderHome() {
         cell(P.plans, 'note', 'plan:' + p.vendor, 'Enter explains where these meters come from',
           h('b', null, ((p.vendor && p.vendor !== p.name ? p.vendor + ' ' : '') + p.name)),
           h('span', { class: 'hm-dim' }, (p.observed ? 'read ' + p.observed : '') + (p.stale ? ' · may be out of date' : ''))),
-        ...[['5h', p.short, false, p.short_reset], ['week', p.week, p.week_approx, p.week_reset]].map(([label, pct, approx, reset]) =>
+        // A monthly quota (Copilot) has no 5-hour or weekly window: only its row.
+        ...(p.month != null || p.month_reset ? [['month', p.month, false, p.month_reset]]
+          : [['5h', p.short, false, p.short_reset], ['week', p.week, p.week_approx, p.week_reset]]).map(([label, pct, approx, reset]) =>
           h('div', { class: 'hm-plan' }, h('span', { class: 'hm-dim' }, label),
             pct == null ? h('span', { class: 'hm-dim' }, reset === 'reset' ? 'reset' : '—')
               : [homeMeter(pct / 100, p.stale ? 'stale' : pct >= 100 ? 'hot' : pct >= 80 ? 'warn' : ''),
                  h('span', { class: 'hm-num' }, (approx ? '~' : '') + Math.round(pct) + '%'),
                  h('span', { class: 'hm-dim' }, reset)])),
+        p.month_detail ? h('div', { class: 'hm-plan' }, h('span', { class: 'hm-dim' }, p.month_detail)) : null,
         p.runs_out ? h('div', { class: 'hm-plan' }, h('span', { class: 'hm-alert' }, 'runs out ' + p.runs_out)) : null,
       ])),
     today: () => tile(P.today, 'TODAY', ...todayRows),

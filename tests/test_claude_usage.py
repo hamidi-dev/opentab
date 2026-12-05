@@ -102,14 +102,16 @@ def test_tier_comes_from_the_account_type_and_api_logins_have_none():
 def test_choices_are_per_provider_and_later_snoozes_a_week():
     with tempfile.TemporaryDirectory() as root:
         path = os.path.join(root, "state.json")
-        assert state.read_usage_choices(path) == {"claude": None, "codex": None}
+        assert state.read_usage_choices(path) == {"claude": None, "codex": None, "copilot": None}
         assert state.usage_ask_due(path, now=0)
         assert state.update_usage("later", ("claude", "codex"), path, now=1000.0) == ""
         assert not state.usage_ask_due(path, now=1000.0 + 86400)
         assert state.usage_ask_due(path, now=1000.0 + state.USAGE_SNOOZE)
         assert state.update_usage("on", ("codex",), path) == ""
-        assert state.read_usage_choices(path) == {"claude": None, "codex": True}
+        assert state.read_usage_choices(path)["codex"] is True
+        assert state.read_usage_choices(path)["claude"] is None
         assert state.update_usage("off", ("claude", "codex"), path) == ""
-        assert state.read_usage_choices(path) == {"claude": False, "codex": False}
+        assert state.read_usage_choices(path)["claude"] is False
+        assert state.read_usage_choices(path)["codex"] is False
         assert state.update_usage("maybe", ("claude",), path) == "invalid operation"
         assert state.update_usage("on", ("gemini",), path) == "invalid operation"

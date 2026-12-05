@@ -110,7 +110,7 @@ request is local; OpenTab never checks whether you starred it.
 | Resume a remote session | That machine over SSH |
 | Open a remote turn, or request its content via the CLI or MCP | That machine over SSH, for that turn only ([Remote turns](machines.md#read-a-remote-turn)) |
 | Open a GitHub link (What's New, `o` on the star request) | Your browser opens github.com |
-| Say yes to "Show your plan limits?" on Home (or `a` there) | `api.anthropic.com/api/oauth/usage` with Claude Code's login, `chatgpt.com/backend-api/wham/usage` with Codex's ChatGPT login: when Home opens, every 5 minutes while it is open, and on `r` ([Live plan limits](#live-plan-limits)) |
+| Say yes to "Show your plan limits?" on Home (or `a` there) | `api.anthropic.com/api/oauth/usage` with Claude Code's login, `chatgpt.com/backend-api/wham/usage` with Codex's ChatGPT login, `api.github.com/copilot_internal/user` with Copilot's GitHub login: when Home opens, every 5 minutes while it is open, and on `r` ([Live plan limits](#live-plan-limits)) |
 | `opentab web` | Starts a local server. `--bind` beyond localhost exposes it to other machines |
 | `opentab mcp` | No listener; talks to the MCP client over stdin/stdout. What the client sends on is up to it |
 
@@ -121,17 +121,23 @@ connections, not URL entries or imported files.
 
 The one place OpenTab uses a credential, and only after you say yes. OpenTab asks once,
 on Home, for each subscription login it finds: Claude Code's (a Claude plan in
-`~/.claude.json`) and Codex's (a ChatGPT login in `$CODEX_HOME/auth.json`). "Remind me
+`~/.claude.json`), Codex's (a ChatGPT login in `$CODEX_HOME/auth.json`) and GitHub
+Copilot's (a login in `github-copilot/apps.json` or `hosts.json` under
+`~/.config` or `$XDG_CONFIG_HOME`, or `%LOCALAPPDATA%` on Windows). "Remind me
 later" asks again in a week, and `a` on Home turns them on or off at any time.
 
 When on, OpenTab reads the tool's own login token at call time and sends it only to
 that vendor: Claude Code's from `~/.claude/.credentials.json` or its macOS Keychain
 entry, to Anthropic; Codex's from `auth.json` (not a keyring), with its account id, to
-chatgpt.com. It keeps only the 5-hour and weekly percentages, their reset times and the
-plan type, in `limits/claude-api.jsonl` and `limits/codex-api.jsonl` under the state
-directory. Tokens are never stored, logged, exported or refreshed: an expired login
-asks you to use that tool once. The endpoints are the ones Claude Code's `/usage` and
-Codex's `/status` read; they are undocumented and may change. Demo and `--no-state`
+chatgpt.com; Copilot's OAuth token to that login's GitHub host (api.github.com, or a
+GitHub Enterprise server's `/api/v3`). It keeps only the 5-hour and weekly percentages
+(Copilot: the monthly premium percentage and its used and total credits or requests),
+their reset times and the plan type, in `limits/claude-api.jsonl`,
+`limits/codex-api.jsonl` and `limits/copilot-api.jsonl` under the state directory. The
+Copilot response also names your GitHub login; it is not kept. Tokens are never stored, logged, exported or refreshed: an expired login
+asks you to use that tool once. The endpoints are the ones Claude Code's `/usage`,
+Codex's `/status` and Copilot's editor plugins read; they are undocumented and may
+change. Demo and `--no-state`
 never call them.
 
 ## External programs

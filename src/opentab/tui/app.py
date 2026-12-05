@@ -84,7 +84,7 @@ from opentab.annotations import (
     rename_tag_in_query,
     tag_token_key,
 )
-from opentab.api import claude_usage, codex_usage
+from opentab.api import claude_usage, codex_usage, copilot_usage
 from opentab.conversations.reader import ConversationError
 from opentab.demo import (
     DEMO_ALL,
@@ -952,6 +952,7 @@ class App:
     USAGE_PROVIDERS = {
         "claude": (claude_usage, "Claude", "Claude Code"),
         "codex": (codex_usage, "ChatGPT", "Codex"),
+        "copilot": (copilot_usage, "Copilot", "Copilot"),
     }
 
     def _usage_provider(self, key: str) -> str | None:
@@ -975,6 +976,7 @@ class App:
             for provider, reader in (
                 ("claude", claude_usage.claude_tier),
                 ("codex", codex_usage.chatgpt_plan),
+                ("copilot", copilot_usage.copilot_login),
             ):
                 try:
                     plan = reader()
@@ -1039,7 +1041,7 @@ class App:
             return
         logins = self.usage_logins()
         if not logins:
-            self.notify("no Claude Code or Codex subscription login found", "error")
+            self.notify("no Claude Code, Codex or Copilot subscription login found", "error")
             return
         off = tuple(p for p in logins if not self.usage_on(p))
         if off:
@@ -1284,6 +1286,7 @@ class App:
                 else [],
                 lambda: [entry] if (entry := plan_readings.latest_codex_reading()) else [],
                 lambda: [entry] if (entry := plan_readings.latest_claude_reading()) else [],
+                lambda: [entry] if (entry := plan_readings.latest_copilot_reading()) else [],
             ):
                 try:
                     plans.extend(read())
@@ -1412,7 +1415,8 @@ class App:
             plan_notes=tuple(
                 (vendor, note)
                 for provider, (_m, vendor, _h) in self.USAGE_PROVIDERS.items()
-                if not any(p.vendor == vendor for p in plans)
+                if provider != "copilot"  # Only show Copilot in Plans when it has a meter.
+                and not any(p.vendor == vendor for p in plans)
                 and (note := self.usage_note(provider))
             ),
         )

@@ -27,6 +27,9 @@ always shows first. Panels are numbered as they appear, and `1`–`7` jump to th
   5-hour and weekly percent come from the latest Codex session. Claude Code records
   none itself, so a Claude meter appears only when OpenTab already stored a Claude
   reading in its own state files (`limits/claude-api.jsonl` or `claude-tap.jsonl`).
+  GitHub Copilot shows one monthly meter for its premium quota, with what it counts
+  underneath (AI credits in dollars, or premium requests), from live limits only.
+  If Copilot reports no monthly quota or an unlimited quota, its meter is hidden.
 - **Today**: one lane per session active today on a time axis. A heavy line is
   the agent working, a thin one a wait (for your reply, or a pause under two hours),
   `▲` each message you sent, `●` a session still running. `Enter` on a lane opens the
@@ -46,7 +49,7 @@ readings every 15 seconds (every minute if that takes long), and `r` does it at 
 A plan reading older than 30 minutes is dimmed and marked stale. Without live limits,
 ChatGPT's meters change only when Codex runs a turn and Claude's need a reading OpenTab
 stored. Live limits ask the vendors directly once you allow it: OpenTab asks once for
-each Claude Code or Codex subscription login it finds (Turn on, Remind me later, No
+each Claude Code, Codex or GitHub Copilot login it finds (Turn on, Remind me later, No
 thanks), then reads them when Home opens, every 5 minutes while Home is open, and on
 `r`. `a` on Home turns them on or off ([what it sends](privacy.md#live-plan-limits)).
 

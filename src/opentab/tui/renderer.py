@@ -6986,10 +6986,11 @@ class Renderer:
         a = self._key("home", "plan_limits")
         r = self._key("home", "reload")
         asked = [self.app.USAGE_PROVIDERS[p] for p in self.app.usage_prompt]
-        names = " and ".join(vendor for _m, vendor, _h in asked)
+        vendors = [vendor for _m, vendor, _h in asked]
+        names = " and ".join(filter(None, (", ".join(vendors[:-1]), vendors[-1])))
         # Short lines, what matters first: it must fit 80x20 with both logins listed.
         lines = [
-            (f"OpenTab can show your {names} 5-hour and weekly limits, live.", accent),
+            (f"OpenTab can show your {names} plan limits, live.", accent),
             ("", 0),
             ("It asks each vendor with the login your tool already has:", 0),
         ]
@@ -6997,9 +6998,9 @@ class Renderer:
             url = module.USAGE_URL.split("://", 1)[-1]  # the full path fits 80 columns
             lines.append((f"  {vendor} · {harness}'s login · {url}", accent))
         lines += [
-            ("", 0),
+            # No blank line here: three logins must still fit 80x20 with every line.
             ("The token is read at call time and never stored; only the", muted),
-            ("percentages, reset times and plan type are kept.", muted),
+            ("percentages, reset times, plan type and credit counts are kept.", muted),
             (f"Off anytime with {a} on Home. These endpoints are undocumented.", muted),
             (f"Reads when Home opens, every 5 min while it's open, and on {r}.", muted),
         ]
