@@ -1861,3 +1861,12 @@ def test_plus_minus_shade_the_calendar_inside_its_grid_and_plus_maximises_outsid
     app.handle_key(None, 27)  # out of the grid
     app.handle_key(None, ord("+"))
     assert app.home_zoom == "calendar" and app.cal_levels == HEAT_MIN_LEVELS
+
+
+def test_resizing_past_a_panels_limit_says_so_plainly():
+    app = _home_app()
+    _draw(app)
+    app.handle_key(None, ord("e"))
+    app.home_widget_menu_index = [s.key for s in app.home_widget_draft].index("rhythm")
+    app.handle_key(None, ord("<"))  # Rhythm is already at its narrowest, a half
+    assert "Rhythm can't get any narrower" in app.notice
