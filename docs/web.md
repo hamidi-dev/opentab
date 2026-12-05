@@ -19,10 +19,11 @@ work.
 The browser opens on the same Home as the terminal app: Now, Plans, the 30-day
 chart with its day cursor, models, projects and **Worth a look**, with the same keys
 (`j`/`k`, `1`-`6`, `Tab`, `h`/`l`, `Enter`, `.`) and a **⌂ home** button in the
-header. Home is the top level: `Enter` on the today line or `.` goes to the explorer,
-and `Esc` from the explorer's top level comes back. `$` re-prices it in place. Figures that need a session's turns or plan data
-(context fill, plan meters, retention) are computed when the page is generated, so a
-saved HTML file shows them as of then.
+header. Home is the top level: `Enter` on the today line goes to the explorer's top
+level, `.` back to where you were, and `Esc` from the explorer's top level comes back
+once any drill is closed. `$` re-prices it in place. A saved HTML file shows Home as
+of the moment it was exported, like the explorer's snapshot day; figures that need a
+session's turns or plan data (context fill, plan meters, retention) are computed then.
 
 ## Served live
 

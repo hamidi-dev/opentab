@@ -42,8 +42,9 @@ thanks), then reads them when Home opens, every 5 minutes while Home is open, an
 `j`/`k` move between cells, `1`-`6` or `Tab` / `Shift-Tab` jump between panels, and
 `h`/`l` walk the chart's days or cross to the other tile column. The line under the
 tiles says what `Enter` opens; `Esc` from there comes back to Home. `L` resumes a
-session. Home is the top level: `Enter` on the today line (or `.`) goes to the
-explorer, and `Esc` from the explorer's top level climbs back to Home. `!` chooses
+session. Home is the top level: `Enter` on the today line opens the explorer's time
+view on today, whatever Home was opened over, while `.` goes back to where you were.
+`Esc` from the explorer's top level climbs back to Home. `!` chooses
 whether OpenTab starts on Home or in the explorer; starting in the explorer also
 makes it the top, so `Esc` there stays put and `.` or `Home` opens Home.
 

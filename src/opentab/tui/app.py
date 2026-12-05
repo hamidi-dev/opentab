@@ -951,8 +951,11 @@ class App:
     def usage_logins(self) -> dict[str, str]:
         """Subscription logins found, provider -> plan; read once per run.
 
-        ~/.claude.json can run to megabytes, and only the type fields are used.
+        ~/.claude.json can run to megabytes, and only the type fields are used. Demo
+        and --no-state never look at the login files at all.
         """
+        if not self._usage_live():
+            return {}
         if self._usage_logins is None:
             found = {}
             for provider, reader in (
@@ -1065,14 +1068,25 @@ class App:
         if not on:
             return
         go = [p for p in on if self.USAGE_PROVIDERS[p][0].due(manual=manual)]
+        if go:
+            # Another OpenTab may have turned a login off since this one cached it.
+            self._usage_choices = None
+            go = [p for p in go if self.usage_on(p)]
         if not go:
-            if manual:
+            if manual and self.usage_any_on():
                 self.notify("plan limits were read under a minute ago")
             return
         errors: dict[str, str] = {}
 
+        def allowed(provider: str) -> bool:
+            # Rechecked before each provider: demo or "off" since the job was queued
+            # must stop the next credential read, not only the next job.
+            return not self.store.demo and read_usage_choices().get(provider) is True
+
         def work() -> None:
             for provider in go:
+                if not allowed(provider):
+                    continue
                 try:
                     error = self.USAGE_PROVIDERS[provider][0].refresh()
                 except Exception as exc:  # noqa: BLE001 -- report, never kill the TUI
