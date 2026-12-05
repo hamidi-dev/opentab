@@ -4856,6 +4856,7 @@ function homeKey(e) {
   else if (e.key === 'T') openTrends();
   else if (e.key === 'P') openPrices();
   else if (e.key === 'C') openTheme();
+  else if (e.key === 'R') openRange();
   else if (e.key === '$' && !META.demo) { MODE = MODE === 'api' ? 'real' : 'api'; render(false); }
   else if (e.key === 't' || e.key === 'p' || e.key === 'u' || e.key === 'm') { closeHome(); return false; }
   else return true;
@@ -5149,6 +5150,7 @@ document.addEventListener('keydown', e => {
   if (e.target && e.target.matches &&
       e.target.matches('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) {
     if (e.key === 'Escape' && TAGPICK) closeTagPick();
+    else if (e.key === 'Escape' && RANGE.pick) { closeRange(); e.preventDefault(); }
     else if (e.key === 'Escape') e.target.blur();
     return;
   }
@@ -5224,8 +5226,8 @@ document.addEventListener('keydown', e => {
     else if (e.key === 'C') { openTheme(); e.preventDefault(); }
     return;
   }
-  if (HOME.open && homeKey(e) !== false) { e.preventDefault(); return; }
   if (RANGE.pick) { if (e.key === 'Escape') closeRange(); e.preventDefault(); return; }
+  if (HOME.open && homeKey(e) !== false) { e.preventDefault(); return; }
   if (TRACE && ['j', 'k', 'ArrowDown', 'ArrowUp'].includes(e.key)) {
     window.scrollBy(0, e.key === 'j' || e.key === 'ArrowDown' ? 56 : -56);
     e.preventDefault(); return;

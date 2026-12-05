@@ -544,6 +544,8 @@ def _home_payload(app: App) -> dict:
     # request (naive local, like every payload date). Timing only, never content.
     lanes = []
     for lane in cockpit.lanes or ():
+        if not lane.times:
+            continue
         base = lane.times[0]
         lanes.append(
             {

@@ -531,6 +531,22 @@ def test_mode_keys_leave_home_and_dot_comes_back():
     assert app.home
 
 
+def test_home_opens_notification_history_and_returns_to_same_selection():
+    app = _home_app()
+    _draw(app)
+    app.handle_key(None, ord("j"))
+    selection = app.home_index
+    app.notify("A notification from Home")
+    app.toasts.clear()  # only the history should show the message
+
+    app.handle_key(None, ord("N"))
+    assert app.toast_history
+    assert "A notification from Home" in _draw(app)
+    app.handle_key(None, ord("N"))
+    assert not app.toast_history
+    assert app.overlay_top == "home" and app.home_index == selection
+
+
 def test_bang_makes_the_current_tab_the_start_tab_in_the_config_file():
     from opentab.persistence import config
 
@@ -582,6 +598,36 @@ def test_start_comes_from_the_flag_then_the_config_then_the_old_state_flag():
     assert started(flag="machines", conf="projects")[:3] == ("machines", False, "machines")
     view, home, _mode, notice = started(conf="nowhere")
     assert (view, home) == ("home", True) and "start = nowhere" in notice
+
+
+def test_bang_saves_the_start_tab_even_when_a_launch_override_matches_it():
+    from opentab.cli.main import _apply_start
+    from opentab.persistence import config
+
+    with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {"XDG_CONFIG_HOME": root}):
+        config.set_value("start", "time")
+        app = _home_app()
+        _apply_start(app, ot.parse_args(["--start", "home"]), True)
+        assert app.home and app.start_view == "home"
+        app.handle_key(None, ord("!"))
+        assert config.read_config()["start"] == "home"
+
+
+def test_bang_in_demo_after_startup_does_not_write_the_config():
+    from opentab.cli.main import _apply_start
+    from opentab.persistence import config
+
+    with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {"XDG_CONFIG_HOME": root}):
+        config.set_value("start", "time")
+        app = _home_app()
+        _apply_start(app, ot.parse_args([]), True)
+        app.store.demo = True  # switched to demo after CLI startup
+        app.open_home()
+        app.handle_key(None, ord("!"))
+        assert app.start_view == "home" and config.read_config()["start"] == "time"
+        app.store.demo = False
+        app.handle_key(None, ord("!"))
+        assert config.read_config()["start"] == "home"
 
 
 def test_context_outlook_reads_fill_trend_and_turns_left():

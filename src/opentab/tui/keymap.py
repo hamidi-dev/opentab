@@ -1757,11 +1757,11 @@ KEYS: tuple[Key, ...] = (
     ),
     Key(
         id="notices",
-        ctx="main",
+        ctx=binding_context,
         actions=("notices",),
         summary="notifications — reread the toasts that faded",
         section="global",
-        when=in_main,
+        when=lambda app: in_main(app) or in_home(app),
         active=lambda app: app.toast_history,
     ),
     Key(

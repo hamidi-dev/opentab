@@ -5306,3 +5306,70 @@ def test_home_payload_carries_todays_lanes_as_timing_only():
     payload = report._home_payload(app)
     assert payload["lanes"] == [{"id": "t", "base": f"{today} 00:00:10", "t": [0, 40], "p": [0]}]
     assert "secret" not in json.dumps(payload)
+
+
+def test_web_payload_skips_home_lanes_without_timestamps():
+    from datetime import date
+    from unittest.mock import patch
+
+    today = date.today().isoformat()
+    app = app_with([workflow("empty", f"{today} 00:00:00")])
+    app.args = ot.parse_args(["--no-state"])
+    app.args.codex_dir = ""
+    app._models_loaded = True
+    with patch.object(app, "session_supports_turns", return_value=True), patch.object(
+        app, "session_turn_rows", return_value=[]
+    ):
+        payload = report.build_payload(app)
+    assert [w["id"] for w in payload["workflows"]] == ["empty"]
+    assert payload["home"]["lanes"] == []
+
+
+def test_web_home_range_picker_gets_its_keyboard_shortcuts():
+    node = shutil.which("node")
+    if node is None:
+        print("SKIP JavaScript Home keyboard execution: Node.js is not installed (required in CI)")
+        return
+    js = _js_source()
+    handler = re.search(
+        r"^document\.addEventListener\('keydown', e => \{.*?^\}\);", js, re.M | re.S
+    )[0]
+    home_key = re.search(r"^function homeKey\(e\) \{.*?^\}", js, re.M | re.S)[0]
+    subprocess.run(
+        [
+            node,
+            "-e",
+            f"""
+const assert = require('node:assert/strict');
+let onKey;
+const document = {{ addEventListener: (_, fn) => {{ onKey = fn; }} }};
+const TAGPICK = false, THEMEPICK = false, WHATS_NEW_OPEN = false, STARTUP_WARNINGS = [];
+const PRICES = {{}}, TRENDS = {{}}, WHATIF = {{}}, RANGE = {{ pick: false }};
+const HOME = {{ open: true, zoom: 'today', index: 1, cells: [] }};
+function renderRange() {{}}
+{home_key}
+{re.search(r'^function openRange.*$', js, re.M)[0]}
+{re.search(r'^function closeRange.*$', js, re.M)[0]}
+{handler}
+function press(key, target) {{
+  let prevented = false;
+  onKey({{ key, target, preventDefault: () => {{ prevented = true; }} }});
+  assert.equal(prevented, true);
+}}
+press('R');
+assert.equal(RANGE.pick, true);
+press('j');
+assert.equal(HOME.index, 1);
+press('Escape');
+assert.equal(RANGE.pick, false);
+assert.equal(HOME.zoom, 'today');
+openRange(); // The range chip was clicked and a custom date input has focus.
+press('Escape', {{ matches: () => true }});
+assert.equal(RANGE.pick, false);
+assert.equal(HOME.open, true);
+""",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
