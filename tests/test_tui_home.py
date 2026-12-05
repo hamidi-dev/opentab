@@ -348,6 +348,22 @@ def _demo_plans():
     return home_views.plan_gauges(home_views.demo_plans_report(NOW.timestamp()), NOW.timestamp())
 
 
+def test_reset_countdowns_read_to_the_minute():
+    now = NOW.timestamp()
+    cases = {
+        None: "",
+        now - 1: "reset",
+        now + 59: "0m",
+        now + 42 * 60 + 30: "42m",
+        now + 2 * 3600 + 14 * 60: "2h14m",
+        now + 3600 + 5 * 60: "1h05m",
+        now + 3 * 86400 + 5 * 3600 + 59: "3d5h",
+        now + 3 * 86400: "3d",
+    }
+    for epoch, want in cases.items():
+        assert home_views._countdown(epoch, now) == want, (epoch, want)
+
+
 def test_plan_labels_name_the_vendor_and_the_tier():
     now = NOW.timestamp()
     report = {

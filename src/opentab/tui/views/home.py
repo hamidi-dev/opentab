@@ -85,7 +85,7 @@ class PlanGauge:
     name: str  # "Plus", "Max"
     week: float | None  # weekly meter percent
     week_approx: bool
-    week_reset: str  # "3d", "reset"
+    week_reset: str  # countdown to the reset: "3d5h", "2h14m", "reset"
     short: float | None  # 5-hour meter percent
     short_reset: str
     runs_out: str  # "Thu 14:00" when the week runs out before it resets, else ""
@@ -196,6 +196,26 @@ def local_age(ts: str, now: datetime) -> str:
     if secs < 86400:
         return f"{int(secs // 3600)}h"
     return f"{int(secs // 86400)}d"
+
+
+def _countdown(epoch: float | None, now: float) -> str:
+    """Time left to a reset, to the minute: "42m", "2h14m", "3d5h".
+
+    Home's cockpit is rebuilt each minute, so the countdown moves on its own.
+    """
+    if epoch is None:
+        return ""
+    secs = epoch - now
+    if secs <= 0:
+        return "reset"
+    mins = int(secs // 60)
+    if mins < 60:
+        return f"{mins}m"
+    hours, mins = divmod(mins, 60)
+    if hours < 24:
+        return f"{hours}h{mins:02d}m"
+    days, hours = divmod(hours, 24)
+    return f"{days}d{hours}h" if hours else f"{days}d"
 
 
 def activity(session: HomeSession, now: datetime) -> str:
@@ -353,8 +373,8 @@ def plan_gauges(report: Mapping | None, now: float) -> tuple[PlanGauge, ...]:
                 return None, False, "reset", lim
             estimate = lim.get("used_pct_estimate")
             if isinstance(estimate, (int, float)):
-                return float(estimate), True, _until(reset_at, now), lim
-            return float(lim.get("used_pct") or 0.0), False, _until(reset_at, now), lim
+                return float(estimate), True, _countdown(reset_at, now), lim
+            return float(lim.get("used_pct") or 0.0), False, _countdown(reset_at, now), lim
 
         week, approx, week_reset, week_lim = read("7d")
         short, _approx, short_reset, _short_lim = read("5h")
@@ -756,7 +776,7 @@ def _plans_tile(
             if plan.stale:
                 role = "dim"  # an old reading should not shout
             mark = "~" if approx else " "
-            text = f"{label:<5}{meter(pct / 100, gauge)} {mark}{pct:>3.0f}%  {reset:>4}"
+            text = f"{label:<5}{meter(pct / 100, gauge)} {mark}{pct:>3.0f}%  {reset:>6}"
             tile.add(text, spans=[(5, gauge, role)])
         if plan.runs_out:
             text = f"runs out {plan.runs_out}"
