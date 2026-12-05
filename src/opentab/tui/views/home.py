@@ -19,6 +19,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from statistics import median
+from typing import NamedTuple
 
 from opentab.presentation.formatting import display_width, money, pad, short_path, shorten
 
@@ -72,57 +73,128 @@ ASCII_GLYPHS = {
 }
 
 
+# Widget sizes in sixths of a row: thirds, halves and two-thirds share one grid.
+SIZES = {"full": 6, "2/3": 4, "1/2": 3, "1/3": 2}
+SIZE_MARKS = {"full": "full", "2/3": "⅔", "1/2": "½", "1/3": "⅓", "side": "beside"}
+LISTS = ("full", "2/3", "1/2", "1/3")
+
+
 @dataclass(frozen=True)
 class Widget:
-    """A Home panel people can show, hide and reorder; its size is fixed."""
+    """A Home panel people can show, hide, reorder and (within `sizes`) resize."""
 
     key: str  # saved in state.json; never rename one
     name: str  # the panel title
-    size: str  # "full" a whole row, "half" pairs with the next half, "side" beside the row above
+    sizes: tuple[str, ...]  # what it can take, widest first; "side" sits beside the row above
+    size: str  # the default
     label: str  # what the picker calls it
+    min_width: int = 0  # narrower than this, it takes a wider share or a row of its own
 
 
 WIDGETS = (
-    Widget("now", "NOW", "full", "Now: today's spend and the sessions running"),
-    Widget("plans", "PLANS", "side", "Plans: subscription limit meters"),
-    Widget("today", "TODAY", "full", "Today: one lane per session on a time axis"),
-    Widget("days", "LAST 30 DAYS", "half", "Last 30 days: chart, week, month and pace"),
-    Widget("models", "MODELS", "half", "Models: spend by model"),
-    Widget("projects", "PROJECTS", "half", "Projects: spend by project"),
-    Widget("look", "WORTH A LOOK", "half", "Worth a look: what stands out"),
+    Widget("now", "NOW", ("full",), "full", "Now: today's spend and running sessions"),
+    Widget("plans", "PLANS", ("side",), "side", "Plans: subscription limit meters"),
+    Widget("today", "TODAY", ("full",), "full", "Today: one lane per session"),
+    Widget("days", "LAST 30 DAYS", LISTS, "2/3", "Last 30 days: chart and pace", 36),
+    Widget("models", "MODELS", LISTS, "1/3", "Models: spend by model", 38),
+    Widget("projects", "PROJECTS", LISTS, "1/3", "Projects: spend by project", 38),
+    Widget("look", "WORTH A LOOK", ("full", "2/3", "1/2"), "2/3", "Worth a look", 48),
 )
 WIDGET_BY_KEY = {w.key: w for w in WIDGETS}
 PINNED_WIDGET = "now"  # Home opens on its today line, so it always shows, first
 
 
-def widget_order(saved: object) -> tuple[tuple[str, bool], ...]:
-    """(widget, shown) in display order from a saved `home_widgets` list.
+class Slot(NamedTuple):
+    key: str
+    show: bool
+    size: str
 
-    Known entries keep their saved order and visibility; widgets the list lacks (new
-    in this version) join at the end, shown. Malformed entries are skipped here, but
-    the caller keeps the raw list, so a newer version's widgets survive a downgrade.
+
+def widget_order(saved: object) -> tuple[Slot, ...]:
+    """Each widget's slot in display order, from a saved `home_widgets` list.
+
+    Known entries keep their saved order, visibility and size (a size the widget does
+    not allow falls back to its default); widgets the list lacks (new in this version)
+    join at the end, shown. Malformed entries are skipped here, but the caller keeps
+    the raw list, so a newer version's widgets survive a downgrade.
     """
-    out: list[tuple[str, bool]] = []
+    out: list[Slot] = []
     seen: set[str] = set()
     for entry in saved if isinstance(saved, list) else ():
         key = entry.get("widget") if isinstance(entry, dict) else None
         if key in WIDGET_BY_KEY and key not in seen and isinstance(entry.get("show"), bool):
             seen.add(key)
-            out.append((key, entry["show"] or key == PINNED_WIDGET))
-    out += [(w.key, True) for w in WIDGETS if w.key not in seen]
-    out.sort(key=lambda kv: kv[0] != PINNED_WIDGET)  # stable: Now first, the rest in order
+            w = WIDGET_BY_KEY[key]
+            size = entry.get("size") if entry.get("size") in w.sizes else w.size
+            out.append(Slot(key, entry["show"] or key == PINNED_WIDGET, size))
+    out += [Slot(w.key, True, w.size) for w in WIDGETS if w.key not in seen]
+    out.sort(key=lambda slot: slot.key != PINNED_WIDGET)  # stable: Now first, rest in order
     return tuple(out)
 
 
-def save_widget_order(order: Sequence[tuple[str, bool]], saved: object) -> list[dict]:
+def save_widget_order(order: Sequence[Slot], saved: object) -> list[dict]:
     """The `home_widgets` list to store: this order, then unknown entries kept as found."""
-    known = [{"widget": k, "show": bool(on)} for k, on in order]
+    known = [{"widget": k, "show": bool(on), "size": size} for k, on, size in order]
     keep = [
         e
         for e in (saved if isinstance(saved, list) else ())
         if not (isinstance(e, dict) and e.get("widget") in WIDGET_BY_KEY)
     ]
     return known + keep
+
+
+def resize(slot: Slot, step: int) -> Slot:
+    """The slot one size wider (step -1) or narrower (+1), staying within its sizes."""
+    sizes = WIDGET_BY_KEY[slot.key].sizes
+    i = sizes.index(slot.size) if slot.size in sizes else 0
+    return slot._replace(size=sizes[max(0, min(len(sizes) - 1, i + step))])
+
+
+def pack_rows(slots: Sequence[tuple[str, str]], width: int) -> list[list[tuple[str, int]]]:
+    """Rows of (widget, columns): shares fill a row in order, the last row's slack and
+    any leftover go to its panels, and a share narrower than its widget's minimum
+    starts a row instead. "side" sits beside a row holding one full widget; on a
+    narrow screen every panel takes the whole width."""
+    rows: list[list[tuple[str, str]]] = []
+    used = 0
+    for key, size in slots:
+        if width < TWO_COLUMNS_MIN:
+            rows.append([(key, "full")])
+            continue
+        if size == "side":
+            if rows and len(rows[-1]) == 1 and rows[-1][0][1] == "full":
+                rows[-1].append((key, "side"))
+            else:
+                rows.append([(key, "full")])
+            used = 6
+            continue
+        units = SIZES.get(size, 6)
+        row = rows[-1] if rows else []
+        # A share's narrowest width is its fraction of the row (slack only widens it).
+        fits = (
+            row
+            and used + units <= 6
+            and all(s in SIZES for _k, s in row)
+            and all(
+                width * SIZES[s] // 6 >= WIDGET_BY_KEY[k].min_width for k, s in (*row, (key, size))
+            )
+        )
+        if fits:
+            row.append((key, size))
+            used += units
+        else:
+            rows.append([(key, size)])
+            used = units
+    out = []
+    for row in rows:
+        if any(s == "side" for _k, s in row):
+            out.append([(row[0][0], width - PLANS_WIDTH), (row[1][0], PLANS_WIDTH)])
+            continue
+        total = sum(SIZES.get(s, 6) for _k, s in row)
+        widths = [width * SIZES.get(s, 6) // total for _k, s in row]
+        widths[-1] += width - sum(widths)
+        out.append([(k, w) for (k, _s), w in zip(row, widths)])
+    return out
 
 
 @dataclass(frozen=True)
@@ -1216,7 +1288,7 @@ def _look_tile(c: Cockpit, width: int, ctx: _Ctx) -> _Tile:
     return tile
 
 
-_BUILDERS: dict[str, Callable[[Cockpit, int, _Ctx], _Tile | None]] = {
+_BUILDERS: dict[str, Callable[[Cockpit, int, _Ctx], _Tile]] = {
     "now": _now_tile,
     "plans": lambda c, w, ctx: _plans_tile(c.plans, w, ctx.open_key, c.plan_notes, ctx.glyphs),
     "today": lambda c, w, ctx: _today_tile(c, w, ctx.open_key, ctx.launch, ctx.cash),
@@ -1233,11 +1305,11 @@ def home_layout(
     glyphs: Mapping[str, str] = HEAVY_GLYPHS,
     keys: Mapping[str, str] | None = None,
     height: int | None = None,
-    widgets: Sequence[str] | None = None,
+    widgets: Sequence[tuple[str, str]] | None = None,
 ) -> HomeLayout:
     """Lay out the cockpit; with a height, the chart and lists grow to fill it.
 
-    `widgets` names the panels to show, in order (default: all of WIDGETS).
+    `widgets` is the (widget, size) panels to show, in order (default: WIDGETS).
     """
     keys = keys or {}
     layout = _layout(cockpit, width, glyphs, keys, CHART_ROWS, SPLIT_LIMIT, widgets)
@@ -1258,7 +1330,7 @@ def _layout(
     keys: Mapping[str, str],
     chart_rows: int,
     split_limit: int,
-    widgets: Sequence[str] | None = None,
+    widgets: Sequence[tuple[str, str]] | None = None,
 ) -> HomeLayout:
     width = max(60, width)
     c = cockpit
@@ -1289,52 +1361,19 @@ def _layout(
             )
 
     ctx = _Ctx(keys, open_key, keys.get("launch", ""), cash, glyphs, chart_rows, split_limit)
-    two = width >= TWO_COLUMNS_MIN
-    shown = [k for k in (widgets or [w.key for w in WIDGETS]) if k in WIDGET_BY_KEY]
-    shown = [PINNED_WIDGET] + [k for k in shown if k != PINNED_WIDGET]
+    chosen = widgets if widgets is not None else [(w.key, w.size) for w in WIDGETS]
+    shown = [(k, size) for k, size in chosen if k in WIDGET_BY_KEY]
+    shown = [(PINNED_WIDGET, "full")] + [(k, z) for k, z in shown if k != PINNED_WIDGET]
+    # No plan data, no PLANS panel (and no gap in the numbering).
+    shown = [(k, z) for k, z in shown if k != "plans" or c.plans or c.plan_notes]
     panel = 0
-
-    def build(key: str, w: int) -> _Tile | None:
-        nonlocal panel
-        tile = _BUILDERS[key](c, w, ctx)
-        if tile is not None:
+    for row in pack_rows(shown, width):
+        tiles = []
+        for key, w in row:
+            tile = _BUILDERS[key](c, w, ctx)
             panel += 1
             tile.panel, tile.key = panel, key
-        return tile
-
-    def has(key: str) -> bool:
-        return key != "plans" or bool(c.plans or c.plan_notes)  # no plan data, no panel
-
-    # Flow: a full widget takes a row, with a side widget right after it beside it;
-    # halves pair up two to a row; a half with no partner, or any panel on a narrow
-    # screen, takes the whole width.
-    queue = [k for k in shown if has(k)]
-    i = 0
-    while i < len(queue):
-        key, nxt = queue[i], queue[i + 1] if i + 1 < len(queue) else None
-        size = WIDGET_BY_KEY[key].size
-        partner = (
-            nxt is not None
-            and two
-            and (
-                (size == "full" and WIDGET_BY_KEY[nxt].size == "side")
-                or (size == "half" and WIDGET_BY_KEY[nxt].size == "half")
-            )
-        )
-        if partner:
-            right_w = PLANS_WIDTH if size == "full" else width - width // 2
-            first = build(key, width - right_w)
-            second = build(nxt, right_w)
-            tiles = [t for t in (first, second) if t is not None]
-            if len(tiles) == 2:
-                place(tiles, [0, width - right_w])
-            elif tiles:  # one of the pair had nothing to show: rebuild it full width
-                panel -= 1
-                place([build(key if first else nxt, width)], [0])
-            i += 2
-            continue
-        tile = build(key, width)
-        if tile is not None:
-            place([tile], [0])
-        i += 1
+            tiles.append(tile)
+        x0s = [sum(w for _k, w in row[:i]) for i in range(len(row))]
+        place(tiles, x0s)
     return HomeLayout(tuple(lines), tuple(items), tuple(spans), tuple(boxes))

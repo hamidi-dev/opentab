@@ -10,8 +10,11 @@ Every key below can be remapped; see [Remap any key](configuration.md#remap-any-
 ## How the views nest
 
 OpenTab opens on **Home**, a cockpit over a dashboard of numbered panels. By default
-all of these show, in this order; `e` on Home picks which show and their order (`Space`
-shows or hides one, `K`/`J` move it, `d` restores the defaults, `Enter` keeps it). Now
+all of these show, in this order; `e` on Home picks which show, their order and their
+size, previewing each change on Home behind it (`Space` shows or hides one, `K`/`J`
+move it, `<`/`>` make it narrower or wider where it allows: a third, half, two thirds or
+the full row; `d` restores the defaults, `Enter` keeps it). Panels fill each row in
+order; one too narrow for its share at your terminal width takes a row of its own. Now
 always shows first. Panels are numbered as they appear, and `1`–`7` jump to them.
 
 - **Now**: today's spend against a usual day, the burn per worked hour and
