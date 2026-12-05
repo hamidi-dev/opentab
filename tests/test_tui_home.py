@@ -235,6 +235,7 @@ def test_today_lanes_fill_on_idle_ticks_after_the_model_scan_and_survive_reloads
     app = app_with(rows)
     app.args = ot.parse_args(["--no-state"])
     app.args.codex_dir = ""
+    app.args.grok_dir = ""
     for name in ("supports_turns", "message_timeline"):
         setattr(app.store, name, getattr(_Turns(), name))
     app.open_home()
@@ -471,6 +472,7 @@ def _home_app():
     app = app_with(rows)
     app.args = ot.parse_args(["--no-state"])
     app.args.codex_dir = ""  # never this machine's Codex rollouts
+    app.args.grok_dir = ""
     app._model_by_root = {w.id: [_model_row("anthropic/opus", w.total_cost, 100)] for w in rows}
     app._models_loaded = True  # run() loads models right after the first frame
     app.open_home()
@@ -528,6 +530,7 @@ def test_wide_titles_paint_in_cells_without_breaking_the_frame():
     app = app_with(rows)
     app.args = ot.parse_args(["--no-state"])
     app.args.codex_dir = ""  # never this machine's Codex rollouts
+    app.args.grok_dir = ""
     app._model_by_root = {"w": [_model_row("anthropic/opus", 2.0, 10)]}
     app._models_loaded = True
     app.open_home()
@@ -1083,13 +1086,16 @@ def test_home_asks_each_unanswered_login_once_and_later_snoozes():
 
 
 def test_the_limits_prompt_shows_every_disclosure_on_an_80x20_terminal():
-    app = _limits_app({"claude": "claude_pro", "codex": "plus", "copilot": "copilot"})
-    app.usage_prompt = ("claude", "codex", "copilot")
+    app = _limits_app(
+        {"claude": "claude_pro", "codex": "plus", "copilot": "copilot", "grok": "grok"}
+    )
+    app.usage_prompt = ("claude", "codex", "copilot", "grok")
     text = _draw(app, height=20, width=80)
     for needle in (
         "api.anthropic.com/api/oauth/usage",
         "chatgpt.com/backend-api/wham/usage",
         "api.github.com/copilot_internal/user",
+        "cli-chat-proxy.grok.com/v1/billing",
         "never stored",
         "credit counts are kept",
         "Off anytime with a on Home",
@@ -1117,9 +1123,19 @@ def test_turning_limits_on_reads_in_the_background_and_a_turns_them_off():
         app._usage_job.join(2)
         app._usage_job_poll()
     assert calls == ["claude", "codex"] and app._usage_job is None
-    assert state.read_usage_choices() == {"claude": True, "codex": True, "copilot": None}
+    assert state.read_usage_choices() == {
+        "claude": True,
+        "codex": True,
+        "copilot": None,
+        "grok": None,
+    }
     app.handle_key(None, ord("a"))
-    assert state.read_usage_choices() == {"claude": False, "codex": False, "copilot": None}
+    assert state.read_usage_choices() == {
+        "claude": False,
+        "codex": False,
+        "copilot": None,
+        "grok": None,
+    }
     assert not app.usage_prompt
 
 

@@ -3,7 +3,8 @@
 Claude Code writes its 5-hour and weekly percentages nowhere on disk. Builds with the
 Plans feature record them from the status-line tap or the opt-in usage endpoint into
 OpenTab's own state files; Home reads the newest line. The only writer is the opt-in
-usage endpoints (api/claude_usage.py, api/codex_usage.py, api/copilot_usage.py), which
+usage endpoints (api/claude_usage.py, api/codex_usage.py, api/copilot_usage.py,
+api/grok_usage.py), which
 keep numbers and a tier name per line: no credential, account name or response body
 reaches these files.
 """
@@ -77,7 +78,7 @@ def _entry(vendor: str, newest: dict) -> dict | None:
     }
 
 
-PROVIDERS = ("claude", "codex", "copilot")
+PROVIDERS = ("claude", "codex", "copilot", "grok")
 
 
 def api_path(root: str | None = None, provider: str = "claude") -> str:
@@ -102,6 +103,14 @@ def latest_copilot_reading(root: str | None = None) -> dict | None:
     if record is None or not isinstance(record.get("ts"), (int, float)):
         return None
     return _entry("Copilot", record)
+
+
+def latest_grok_reading(root: str | None = None) -> dict | None:
+    """The newest Grok reading the billing endpoint stored, plans-shaped, or None."""
+    record = _last_reading(api_path(root, "grok"))
+    if record is None or not isinstance(record.get("ts"), (int, float)):
+        return None
+    return _entry("Grok", record)
 
 
 def last_attempt(

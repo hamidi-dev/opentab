@@ -5467,6 +5467,7 @@ def test_home_payload_carries_todays_lanes_as_timing_only():
     app = app_with([workflow("t", f"{today} 00:00:00", ended_at=f"{today} 00:00:50")])
     app.args = ot.parse_args(["--no-state"])
     app.args.codex_dir = ""
+    app.args.grok_dir = ""
     for name in ("supports_turns", "message_timeline"):
         setattr(app.store, name, getattr(_Turns(), name))
     app._models_loaded = True
@@ -5483,6 +5484,7 @@ def test_web_payload_skips_home_lanes_without_timestamps():
     app = app_with([workflow("empty", f"{today} 00:00:00")])
     app.args = ot.parse_args(["--no-state"])
     app.args.codex_dir = ""
+    app.args.grok_dir = ""
     app._models_loaded = True
     with patch.object(app, "session_supports_turns", return_value=True), patch.object(
         app, "session_turn_rows", return_value=[]

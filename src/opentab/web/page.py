@@ -4682,6 +4682,7 @@ function homeGo(cell) {
       : cell.key === 'plan:ChatGPT' ? "ChatGPT's own 5-hour and weekly meters, as Codex last logged them"
       : cell.key === 'plan:Claude' ? "Claude's own meters, from OpenTab's last stored reading (usage endpoint or tap)"
       : cell.key === 'plan:Copilot' ? "Copilot's monthly premium quota, from GitHub's usage endpoint"
+      : cell.key === 'plan:Grok' ? "Grok's weekly credit meter, from Grok's own log or its billing endpoint"
       : "The plan's own 5-hour and weekly meters";
   }
 }
