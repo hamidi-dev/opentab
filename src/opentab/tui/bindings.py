@@ -557,6 +557,8 @@ REGISTRY: tuple[Context, ...] = (
         "menu",
         (
             Action("toggle", ("space", "x"), "show / hide the panel"),
+            Action("wider", (">", "l", "right"), "make the panel wider, where it allows"),
+            Action("narrower", ("<", "h", "left"), "make the panel narrower, where it allows"),
             Action("move_up", ("K",), "move the panel up"),
             Action("move_down", ("J",), "move the panel down"),
             Action("defaults", ("d",), "back to the default panels"),

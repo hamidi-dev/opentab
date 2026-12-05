@@ -344,8 +344,10 @@ tr.nested td{padding-left:46px}
 #home[hidden]{display:none}
 .hm-panel{width:100%;max-width:1280px}
 .hm-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
-.hm-grid.solo,.hm-top.solo{grid-template-columns:1fr}
-.hm-panel > .hm-row,.hm-panel > .hm-top ~ .hm-top{margin-top:12px}
+.hm-flow{display:flex;gap:12px;margin-top:12px}
+.hm-flow > .hm-tile{min-width:0}
+@media (max-width:900px){.hm-flow{flex-direction:column}}
+.hm-panel > .hm-top ~ .hm-top{margin-top:12px}
 .hm-lane .hm-name{width:220px;flex:none}
 .hm-track{position:relative;flex:1;height:14px;min-width:120px}
 .hm-track .w{position:absolute;top:5px;height:4px;min-width:2px;background:var(--accent);border-radius:2px}
@@ -4366,8 +4368,10 @@ function renderTrends() {
 const HOME_DATA = Object.assign({ live: {}, plans: [], retention: [], lanes: [], widgets: null }, DATA.home || {});
 const HOME = { open: false, index: 0, day: 29, retHash: null };
 const H_WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-// Home's widgets and their sizes (views.home.WIDGETS); the payload names the shown ones.
-const H_WIDGETS = { now: 'full', plans: 'side', today: 'full', days: 'half', models: 'half', projects: 'half', look: 'half' };
+// Home's widgets at their default sizes (views.home.WIDGETS); the payload carries the
+// shown ones as [widget, size] in the order and sizes chosen with e in the terminal app.
+const H_DEFAULT = [['now', 'full'], ['plans', 'side'], ['today', 'full'], ['days', '2/3'], ['models', '1/3'], ['projects', '1/3'], ['look', '2/3']];
+const H_SIZES = { full: 6, '2/3': 4, '1/2': 3, '1/3': 2 };
 const H_LIMITS = { laneLimit: 6, laneGap: 1800, laneDormant: 7200, laneMinSpan: 3600, liveMinutes: 20, sessionRatio: 3, sessionMinCost: 1, baselineMin: 0.25, minHistory: 5,
   ratioCap: 20, dayRatio: 2.5, shareJump: 0.25, modelMinCost: 1, paceRatio: 1.3 };
 const isoDay = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
@@ -4562,19 +4566,32 @@ function homeGo(cell) {
       : "The plan's own 5-hour and weekly meters";
   }
 }
-// Flow the shown widgets as the TUI does: a full one takes a row with a side one
-// beside it, halves pair up, a half without a partner takes the row.
+// Flow the shown widgets as views.home.pack_rows does: shares fill a row in order and
+// split its width by size; "side" sits beside a row holding one full widget. Narrow
+// screens stack (CSS); minimum widths are left to the browser's flex layout.
 function homeRows(shown, tiles) {
-  const out = [];
-  for (let i = 0; i < shown.length; i++) {
-    const k = shown[i], next = shown[i + 1], size = H_WIDGETS[k];
-    if (size === 'full' && next && H_WIDGETS[next] === 'side') {
-      out.push(h('div', { class: 'hm-top' }, tiles[k](), tiles[next]())); i++;
-    } else if (size === 'half' && next && H_WIDGETS[next] === 'half') {
-      out.push(h('div', { class: 'hm-grid' }, tiles[k](), tiles[next]())); i++;
-    } else out.push(h('div', { class: size === 'full' ? 'hm-row' : 'hm-grid solo' }, tiles[k]()));
+  const rows = [];
+  let used = 0;
+  for (const [k, size] of shown) {
+    const row = rows[rows.length - 1];
+    if (size === 'side') {
+      if (row && row.length === 1 && row[0][1] === 'full') row.push([k, 'side']);
+      else rows.push([[k, 'full']]);
+      used = 6;
+      continue;
+    }
+    const units = H_SIZES[size] || 6;
+    if (row && used + units <= 6 && row.every(([, s]) => s in H_SIZES)) { row.push([k, size]); used += units; }
+    else { rows.push([[k, size]]); used = units; }
   }
-  return out;
+  return rows.map(row => {
+    if (row.some(([, s]) => s === 'side')) return h('div', { class: 'hm-top' }, tiles[row[0][0]](), tiles[row[1][0]]());
+    return h('div', { class: 'hm-flow' }, ...row.map(([k, s]) => {
+      const el = tiles[k]();
+      el.style.flex = (H_SIZES[s] || 6) + ' 1 0';
+      return el;
+    }));
+  });
 }
 function renderHome() {
   const host = document.getElementById('home');
@@ -4582,9 +4599,10 @@ function renderHome() {
   host.hidden = false; host.textContent = '';
   const now = homeNow(), d = homeDigest(W, now), cash = d.cash, costOf = d.est ? (w => w.api) : cost;
   // Panels show in the saved order, numbered as they show; PLANS only with plan data.
-  const shown = (HOME_DATA.widgets || Object.keys(H_WIDGETS)).filter(k => k in H_WIDGETS && (k !== 'plans' || HOME_DATA.plans.length));
+  const known = new Set(H_DEFAULT.map(([k]) => k));
+  const shown = (HOME_DATA.widgets || H_DEFAULT).filter(([k]) => known.has(k) && (k !== 'plans' || HOME_DATA.plans.length));
   const P = {};
-  shown.forEach((k, i) => { P[k] = i + 1; });
+  shown.forEach(([k], i) => { P[k] = i + 1; });
   const cells = [];
   const cell = (panel, kind, key, hint, ...kids) => {
     const entry = { panel, kind, key, hint };

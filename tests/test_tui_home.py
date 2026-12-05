@@ -244,15 +244,15 @@ def test_today_lanes_fill_on_idle_ticks_after_the_model_scan_and_survive_reloads
 
 def test_widget_order_keeps_saved_order_pins_now_and_adds_new_widgets():
     saved = [
-        {"widget": "look", "show": True},
+        {"widget": "look", "show": True, "size": "1/2"},
         {"widget": "now", "show": False},  # Now cannot be hidden
-        {"widget": "models", "show": False},
+        {"widget": "models", "show": False, "size": "huge"},  # not a size it takes
         {"widget": "from-the-future", "show": True},
         "garbage",
     ]
     order = home_views.widget_order(saved)
-    assert order[:3] == (("now", True), ("look", True), ("models", False))
-    assert {k for k, _on in order} == set(home_views.WIDGET_BY_KEY)  # the rest join, shown
+    assert order[:3] == (("now", True, "full"), ("look", True, "1/2"), ("models", False, "1/3"))
+    assert {slot.key for slot in order} == set(home_views.WIDGET_BY_KEY)  # the rest join
     kept = home_views.save_widget_order(order, saved)
     assert {"widget": "from-the-future", "show": True} in kept and "garbage" in kept
     assert home_views.widget_order(kept) == order
@@ -260,16 +260,20 @@ def test_widget_order_keeps_saved_order_pins_now_and_adds_new_widgets():
 
 def test_layout_flows_the_chosen_widgets_and_numbers_what_shows():
     c = _cockpit(plans=_demo_plans())
-    layout = home_views.home_layout(c, 140, widgets=["now", "models", "look", "projects"])
+    chosen = [("now", "full"), ("models", "1/3"), ("look", "2/3"), ("projects", "1/2")]
+    layout = home_views.home_layout(c, 150, widgets=chosen)
     text = "\n".join(layout.lines)
     assert "PLANS" not in text and "LAST 30 DAYS" not in text and "TODAY" not in text
     assert "[2] MODELS" in text and "[3] WORTH A LOOK" in text and "[4] PROJECTS" in text
     boxes = {b.panel: b for b in layout.boxes}
-    assert boxes[2].top == boxes[3].top and boxes[2].right + 1 == boxes[3].left  # a pair
-    assert boxes[4].left == 0 and boxes[4].right == 139  # the odd half takes the row
-    narrow = home_views.home_layout(c, 80, widgets=["now", "plans", "models", "look"])
+    assert boxes[2].top == boxes[3].top and boxes[2].right + 1 == boxes[3].left  # ⅓ + ⅔
+    assert (boxes[2].right + 1, boxes[3].right + 1) == (50, 150)
+    assert boxes[4].left == 0 and boxes[4].right == 149  # a lone half takes the row
+    narrow = home_views.home_layout(c, 80, widgets=[("now", "full"), ("plans", "side")])
     assert all(b.left == 0 for b in narrow.boxes)  # nothing side by side on 80 columns
-    bare = home_views.home_layout(_cockpit(), 140, widgets=["now", "plans", "look"])
+    bare = home_views.home_layout(
+        _cockpit(), 140, widgets=[("now", "full"), ("plans", "side"), ("look", "1/2")]
+    )
     assert "PLANS" not in "\n".join(bare.lines)  # no plan data, no panel, no number gap
     assert "[2] WORTH A LOOK" in "\n".join(bare.lines)
 
@@ -280,10 +284,10 @@ def test_e_picker_hides_moves_and_saves_home_panels():
     app.handle_key(None, ord("e"))
     assert app.home_widget_menu and "Home, top to bottom" in _draw(app)
     app.handle_key(None, ord(" "))  # Now is pinned: refused
-    assert app.home_widget_draft[0] == ("now", True)
+    assert app.home_widget_draft[0] == ("now", True, "full")
     app.handle_key(None, ord("j"))
     app.handle_key(None, ord("K"))  # nothing moves above Now
-    assert app.home_widget_draft[1][0] == "plans"
+    assert app.home_widget_draft[1].key == "plans"
     app.handle_key(None, ord("j"))  # today
     assert any(b.widget == "today" for b in app.home_layout(130, 40).boxes)
     app.handle_key(None, ord(" "))
@@ -296,8 +300,8 @@ def test_e_picker_hides_moves_and_saves_home_panels():
     app.handle_key(None, ord("e"))
     for key in ("j", "j", " ", "J", "\n"):
         app.handle_key(None, ord(key))
-    order = [k for k, _on in app.home_widget_order()]
-    assert order[2:4] == ["days", "today"] and ("today", False) in app.home_widget_order()
+    order = [slot.key for slot in app.home_widget_order()]
+    assert order[2:4] == ["days", "today"] and ("today", False, "full") in app.home_widget_order()
     assert "TODAY" not in _draw(app)
 
 
@@ -313,7 +317,40 @@ def test_home_widgets_round_trip_through_state_with_unknown_entries():
         fresh = _home_app()
         state.apply_state(fresh, fresh.args, state.load_state(path))
     assert fresh.home_widgets == app.home_widgets
-    assert ("look", False) in fresh.home_widget_order()
+    assert ("look", False, "2/3") in fresh.home_widget_order()
+
+
+def test_pack_rows_fills_rows_by_share_and_respects_minimum_widths():
+    pack = home_views.pack_rows
+    thirds = [("models", "1/3"), ("projects", "1/3"), ("days", "1/3")]
+    assert pack(thirds, 150) == [[("models", 50), ("projects", 50), ("days", 50)]]
+    assert pack([("models", "1/3"), ("look", "1/2")], 150) == [[("models", 60), ("look", 90)]]
+    # 100 columns: a third (33) is under Models' minimum, so it gets a row of its own.
+    assert pack([("days", "2/3"), ("models", "1/3")], 100) == [[("days", 100)], [("models", 100)]]
+    assert pack([("now", "full"), ("plans", "side")], 150) == [[("now", 110), ("plans", 40)]]
+    assert pack([("models", "1/3"), ("plans", "side")], 150)[1] == [("plans", 150)]
+
+
+def test_picker_resizes_within_each_widgets_sizes_and_previews_it():
+    app = _home_app()
+    _draw(app)
+    app.handle_key(None, ord("e"))
+    app.handle_key(None, ord(">"))  # Now has one size
+    assert app.home_widget_draft[0].size == "full"
+    app.handle_key(None, ord("G"))
+    assert app.home_widget_draft[-1].key == "look"
+    app.handle_key(None, ord("<"))
+    assert app.home_widget_draft[-1].size == "1/2"
+    app.handle_key(None, ord("<"))  # Worth a look stops at half
+    assert app.home_widget_draft[-1].size == "1/2"
+    app.handle_key(None, ord(">"))
+    app.handle_key(None, ord(">"))
+    assert app.home_widget_draft[-1].size == "full"
+    look = next(b for b in app.home_layout(150, 60).boxes if b.widget == "look")
+    assert (look.left, look.right) == (0, 149)  # the preview already lays it out full
+    assert "‹ full ›" in _draw(app, 60, 150)
+    app.handle_key(None, ord("\n"))
+    assert {"widget": "look", "show": True, "size": "full"} in app.home_widgets
 
 
 def test_plan_meters_draw_a_line_over_a_dim_track_and_show_any_use():

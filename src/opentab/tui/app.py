@@ -619,7 +619,7 @@ class App:
         self.home_widgets: list = []
         self.home_widget_menu = False
         self.home_widget_menu_index = 0
-        self.home_widget_draft: list[tuple[str, bool]] = []
+        self.home_widget_draft: list[home_views.Slot] = []
         # TODAY lanes per session, keyed by (demo, id) -> (ended_at, times, prompts).
         # Outlives reloads, which clear the turn rows: a session is re-read only once
         # its last activity moved.
@@ -1432,12 +1432,12 @@ class App:
         cockpit = replace(self.home_cockpit(), now=datetime.now())
         # The e picker previews live: Home draws its draft until Enter keeps or Esc drops it.
         order = self.home_widget_draft if self.home_widget_menu else self.home_widget_order()
-        widgets = [k for k, on in order if on]
+        widgets = [(slot.key, slot.size) for slot in order if slot.show]
         return home_views.home_layout(cockpit, width, glyphs, keys, height, widgets)
 
     # --- Which Home widgets show, in what order (e on Home) --------------------------
 
-    def home_widget_order(self) -> tuple[tuple[str, bool], ...]:
+    def home_widget_order(self) -> tuple[home_views.Slot, ...]:
         return home_views.widget_order(self.home_widgets)
 
     def open_home_widget_menu(self) -> None:
@@ -1456,15 +1456,21 @@ class App:
             step = {"down": i + 1, "up": i - 1, "first": 0, "last": len(draft) - 1}[act]
             self.home_widget_menu_index = step % len(draft)
         elif act == "toggle":
-            key_, on = draft[i]
-            if key_ == home_views.PINNED_WIDGET:
+            if draft[i].key == home_views.PINNED_WIDGET:
                 self.notify("Now always shows: Home opens on its today line", "error")
             else:
-                draft[i] = (key_, not on)
+                draft[i] = draft[i]._replace(show=not draft[i].show)
+        elif act in ("wider", "narrower"):
+            resized = home_views.resize(draft[i], -1 if act == "wider" else 1)
+            if resized == draft[i]:
+                sizes = home_views.WIDGET_BY_KEY[draft[i].key].sizes
+                what = "has one size" if len(sizes) == 1 else f"is already {act} than that"
+                self.notify(f"{home_views.WIDGET_BY_KEY[draft[i].key].name.title()} {what}")
+            draft[i] = resized
         elif act in ("move_up", "move_down"):
             j = i + (1 if act == "move_down" else -1)
             pinned = home_views.PINNED_WIDGET
-            if 0 <= j < len(draft) and pinned not in (draft[i][0], draft[j][0]):
+            if 0 <= j < len(draft) and pinned not in (draft[i].key, draft[j].key):
                 draft[i], draft[j] = draft[j], draft[i]
                 self.home_widget_menu_index = j
         elif act == "defaults":
@@ -1473,7 +1479,7 @@ class App:
             self.home_widget_menu = False
             self.home_widgets = home_views.save_widget_order(draft, self.home_widgets)
             self.home_index = 0
-            shown = sum(on for _k, on in draft)
+            shown = sum(slot.show for slot in draft)
             self.notify(f"Home shows {shown} of {len(draft)} panels")
         return True
 

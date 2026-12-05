@@ -6231,16 +6231,30 @@ class Renderer:
         draft = self.app.home_widget_draft
         # Moves and defaults ride in the intro: a wide button bar would hide the preview.
         move = self._keys("menu.home", "move_up", "move_down")
+        size = self._keys("menu.home", "narrower", "wider")
         reset = self._key("menu.home", "defaults")
         intro = " · ".join(
             filter(
                 None,
-                ("Home, top to bottom", move and f"{move} move", reset and f"{reset} defaults"),
+                (
+                    "Home, top to bottom",
+                    move and f"{move} move",
+                    size and f"{size} size",
+                    reset and f"{reset} defaults",
+                ),
             )
         )
+        label_w = max(len(home_views.WIDGET_BY_KEY[slot.key].label) for slot in draft)
+
+        def entry(slot: home_views.Slot) -> str:
+            widget = home_views.WIDGET_BY_KEY[slot.key]
+            mark = home_views.SIZE_MARKS.get(slot.size, slot.size)
+            arrows = "‹ ›" if len(widget.sizes) > 1 else "   "  # resizable panels say so
+            return f"{widget.label:<{label_w}}  {arrows[0]}{mark:^6}{arrows[2]}"
+
         layout = menus.check_menu(
             intro,
-            [(home_views.WIDGET_BY_KEY[k].label, on) for k, on in draft],
+            [(entry(slot), slot.show) for slot in draft],
             self.app.home_widget_menu_index,
         )
         extra = [self._button("menu.home", "toggle", "Show/hide")]
@@ -7082,7 +7096,7 @@ class Renderer:
         picked = None
         if self.app.home_widget_menu and self.app.home_widget_draft:
             draft, i = self.app.home_widget_draft, self.app.home_widget_menu_index
-            picked = draft[max(0, min(i, len(draft) - 1))][0]
+            picked = draft[max(0, min(i, len(draft) - 1))].key
         frame = curses.color_pair(4)
         active_frame = curses.color_pair(6) | curses.A_BOLD
         for i, text_line in enumerate(lines[scroll : scroll + h]):

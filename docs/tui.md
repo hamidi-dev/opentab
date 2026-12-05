@@ -130,11 +130,12 @@ idle wake. The choices live in `state.json` (`claude_usage_api`, `codex_usage_ap
 save. Demo shows `views.home.demo_plans_report` instead. The web
 report mirrors the cost-mode digest in JavaScript (`homeDigest`); a node test holds
 the two to the same figures.
-Panels are widgets (`views.home.WIDGETS`): each has a fixed size (a full row, a half
-that pairs with the next half, or a side panel beside the row above) and a builder in
-`_BUILDERS`; `_layout` flows the shown ones and numbers them in order, so items carry
-the number the screen shows. `state.json`'s `home_widgets` keeps the order and
-visibility; `widget_order` reads it (unknown entries are skipped but kept on save, new
+Panels are widgets (`views.home.WIDGETS`): each lists the sizes it allows (shares of a
+row in sixths, `SIZES`, or "side" beside the row above), a minimum width and a builder
+in `_BUILDERS`. `pack_rows` fills rows in order, giving a share narrower than its
+widget's minimum a row of its own, and `_layout` numbers the panels as they show, so
+items carry the number the screen shows. `state.json`'s `home_widgets` keeps each
+widget's order, visibility and size (`Slot`); `widget_order` reads it (unknown entries are skipped but kept on save, new
 widgets join at the end) and the `e` picker (`menu.home`) edits a draft of it.
 TODAY lanes come from turn rows (`views.home.lane_points`: request times, and the
 first request of each top-level `prompt_id` as your message) and use the Worked

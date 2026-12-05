@@ -570,7 +570,7 @@ def _home_payload(app: App) -> dict:
         "plans": [asdict(plan) for plan in cockpit.plans],
         "retention": retention,
         "lanes": lanes,
-        "widgets": [key for key, on in app.home_widget_order() if on],
+        "widgets": [[slot.key, slot.size] for slot in app.home_widget_order() if slot.show],
     }
 
 
