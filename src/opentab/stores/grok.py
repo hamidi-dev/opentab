@@ -405,7 +405,7 @@ class GrokStore:
         of its own must not be offered either; only forks pay for the full read.
         """
         d = dirs[sid]
-        if not self._has_usage(d):
+        if not self._has_usage(sid, d):
             return False
         summary = _read_json(os.path.join(d, SUMMARY))
         parent = summary.get("parent_session_id") if isinstance(summary, dict) else None
@@ -418,20 +418,29 @@ class GrokStore:
             text = ""
         s = self._read_session(sid, d, text, None)
         self._drop_inherited(s, {sid: s}, dirs)
-        return bool(s["turns_raw"])
+        if s["turns_raw"]:
+            return True
+        # Its first own turn still running: the parse keeps it (_keep_spending), so must we.
+        s["calls"] = self._read_calls({sid}).get(sid, [])
+        return bool(self._open_turn(s)[1])
 
-    @staticmethod
-    def _has_usage(d: str) -> bool:
+    def _has_usage(self, sid: str, d: str) -> bool:
         # The same gate as the parse's "usage-less sessions are dropped", from the small
-        # file first: launching grok and quitting writes a session with neither.
+        # file first: launching grok and quitting writes a session with neither. A
+        # first turn still running has a prompt and logged requests (_open_turn).
         doc = _read_json(os.path.join(d, USAGE))
         if isinstance(doc, dict) and isinstance(doc.get("turns"), list) and doc["turns"]:
             return True
+        asked = False
         try:
             with open(os.path.join(d, UPDATES), encoding="utf-8", errors="replace") as fh:
-                return any('"turn_completed"' in line for line in fh)
+                for line in fh:
+                    if '"turn_completed"' in line:
+                        return True
+                    asked = asked or '"user_message_chunk"' in line
         except OSError:
             return False
+        return asked and bool(self._read_calls({sid}).get(sid))
 
     @staticmethod
     def _walk_to_root(sid: str, parents: dict[str, str], dirs: dict[str, str]) -> str:
@@ -537,6 +546,7 @@ class GrokStore:
         for sid, s in sessions.items():
             parent = parents.get(sid)
             s["parent_id"] = parent if parent in sessions and parent != sid else None
+            s["open_turn"] = self._open_turn(s)
         kept = self._keep_spending(sessions)
         for s in kept.values():
             self._finalize(s)
@@ -778,10 +788,11 @@ class GrokStore:
     def _keep_spending(sessions: dict[str, dict]) -> dict[str, dict]:
         # Launching grok and quitting writes a usage-less session; drop those, but keep
         # a usage-less ancestor of one that spent, so the child does not become a root
-        # that root_of never names.
+        # that root_of never names. A turn still running has spent (its logged
+        # requests), so it stays: a long headless run must not vanish until it ends.
         keep: set[str] = set()
         for sid, s in sessions.items():
-            if not s["turns_raw"]:
+            if not s["turns_raw"] and not s.get("open_turn", (None, []))[1]:
                 continue
             keep.add(sid)
             parent, seen = s["parent_id"], {sid}
@@ -839,6 +850,10 @@ class GrokStore:
         )
         if sums != want or safe_int(bucket.get("cacheCreationTokens")):
             return None
+        return self._request_rows(s, pid, model, mine)
+
+    def _request_rows(self, s: dict, pid, model: str, mine: list[tuple]):
+        """One row per logged request of a turn, with the tools each one asked for."""
         # A tool call is announced just after the request that asked for it.
         tools: list[list[str]] = [[] for _ in mine]
         for at, tool_pid, name in s["tool_events"]:
@@ -846,7 +861,8 @@ class GrokStore:
                 continue
             idx = max((i for i, c in enumerate(mine) if c[0] <= at), default=0)
             tools[idx].append(name)
-        s["call_ends"][pid] = [c[0] for c in mine]
+        if pid is not None:
+            s["call_ends"][pid] = [c[0] for c in mine]
         rows = []
         for n, ((at, prompt, cached, completion), names) in enumerate(zip(mine, tools)):
             read = min(cached, prompt)
@@ -862,11 +878,50 @@ class GrokStore:
                         "context_tokens": prompt,  # one request: its real prompt size
                         "tools": names,
                         "calls": 1,
-                        "content_key": f"{s['sid']}:{pid}:{n}",
+                        "content_key": f"{s['sid']}:{pid}:{n}" if pid is not None else "",
                     },
                 )
             )
         return rows
+
+    @staticmethod
+    def _open_turn(s: dict) -> tuple[str | None, list[tuple]]:
+        """(prompt id, logged requests) of a turn Grok has not completed yet.
+
+        Grok writes a turn's usage only when it ends, so a long turn (a headless
+        ``--prompt-file`` run is one turn) would show nothing while it spends. Until its
+        ``turn_completed`` arrives, the requests the shared log recorded since the
+        prompt stand in for it: a running turn can read low (the log rotates, and a
+        headless run can log fewer requests than it made), never high, and the real
+        usage replaces them on the next read once the turn completes.
+
+        A turn killed before its ``turn_completed`` counts only while no later turn has
+        completed: once one has, the floor passes its prompt and its requests drop out
+        again, as before running turns showed. Keeping them would mean splitting the
+        calls between two prompts, and a prompt sent while a turn runs looks the same as
+        a killed turn, so the split could double-count; none occurred in real data
+        (2026-12-06, 15 sessions).
+        """
+        ends = [iso_to_epoch(ts) for _pid, ts, _usage in s["turns_raw"]]
+        floor = max([e for e in ends if e is not None] + [s["forked_at"] or 0.0])
+        asked = [iso_to_epoch(p["ts"]) for p in s["prompts"]]
+        asked = [a for a in asked if a is not None and a > floor]
+        if not asked:
+            return None, []
+        start = min(asked)
+        calls = [c for c in s["calls"] if c[0] >= start]
+        if not calls:
+            return None, []
+        done = {pid for pid, _ts, _usage in s["turns_raw"]}
+        # Headless prompts carry no id; the run's tool events and request id do.
+        pid = next(
+            (tp for at, tp, _n in reversed(s["tool_events"]) if at >= start and tp not in done),
+            None,
+        )
+        request = s["summary"].get("request_id")
+        if pid is None and isinstance(request, str) and request and request not in done:
+            pid = request
+        return pid, calls
 
     def _finalize(self, s: dict) -> None:
         s["per_call"] = bool(s["turns_raw"])
@@ -878,30 +933,38 @@ class GrokStore:
             if split is None:
                 s["per_call"] = False
                 split = self._aggregate_rows(s, pid, ts, usage)
-            for model, row in split:
-                total = row["input"] + row["output"] + row["cache_read"] + row["cache_write"]
-                if total == 0:
-                    continue
-                window = {"context_window": s["context_window"]} if s["context_window"] else {}
-                s["turns"].append(
-                    {
-                        "depth": 0,
-                        "agent": "-",
-                        "effort": s["effort"],
-                        **window,
-                        "model_name": model,
-                        "cost": 0.0,  # Grok's price is list price, not spend; "$" estimates it
-                        "reasoning": 0,
-                        "tokens_total": total,
-                        **row,
-                    }
-                )
-                acc = s["models"].setdefault(model, self._new_acc())
-                acc["runs"] += row["calls"]
-                acc["tokens_total"] += total
-                for k in ("input", "output", "cache_read", "cache_write"):
-                    acc[k] += row[k]
-                    acc["unpriced_" + k] += row[k]
+            self._add_rows(s, split)
+        pid, calls = s["open_turn"]
+        if calls:  # a turn still running: its logged requests until turn_completed
+            if not s["turns_raw"]:
+                s["per_call"] = True
+            self._add_rows(s, self._request_rows(s, pid, s["default_model"], calls))
+
+    def _add_rows(self, s: dict, split: list[tuple[str, dict]]) -> None:
+        for model, row in split:
+            total = row["input"] + row["output"] + row["cache_read"] + row["cache_write"]
+            if total == 0:
+                continue
+            window = {"context_window": s["context_window"]} if s["context_window"] else {}
+            s["turns"].append(
+                {
+                    "depth": 0,
+                    "agent": "-",
+                    "effort": s["effort"],
+                    **window,
+                    "model_name": model,
+                    "cost": 0.0,  # Grok's price is list price, not spend; "$" estimates it
+                    "reasoning": 0,
+                    "tokens_total": total,
+                    **row,
+                }
+            )
+            acc = s["models"].setdefault(model, self._new_acc())
+            acc["runs"] += row["calls"]
+            acc["tokens_total"] += total
+            for k in ("input", "output", "cache_read", "cache_write"):
+                acc[k] += row[k]
+                acc["unpriced_" + k] += row[k]
 
     @staticmethod
     def _content_key(s: dict, stream: tuple[object, float | None]) -> str:

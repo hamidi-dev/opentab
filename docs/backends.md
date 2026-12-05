@@ -637,14 +637,20 @@ stays zero. No cache write is ever reported; xAI does not bill one.
   and the prompt, cache-read and completion sums exactly, and the turn has one model.
   Otherwise (rotated log, a call the log missed, a multi-model turn) it stays one row
   with unknown context. The log is never the ledger: totals are the same either way.
+- A turn still running has no `turn_completed` yet, and a headless `--prompt-file` run
+  is one long turn. Until it completes, the requests the log recorded since its prompt
+  stand in for it (`_open_turn`), one row each at the session's model, so the session
+  shows and spends while it runs. They can read low (rotation, a missed call), never
+  high, and the turn's own usage replaces them once it arrives.
 - Split rows carry their prompt size, so they price long-context tiers and feed the
   Context curve; `supports_context_curve` is true only when every root turn was split,
   since an aggregate row would invent a point and a compaction marker.
 - Subagents are ordinary sessions. Only the parent's `subagents/<child>/meta.json`
   names the link; a meta naming another parent than its own directory is ignored, and
   cycles break once, in sorted order, in the index every lookup shares.
-- Lookups (`recent_roots`, `root_of`) skip sessions the parse would drop: no turns
-  (launched and quit), or a fork holding only inherited turns. Otherwise `--goto` and
+- Lookups (`recent_roots`, `root_of`) skip sessions the parse would drop: no turns and
+  no logged request after a prompt (launched and quit), or a fork holding only
+  inherited turns. Otherwise `--goto` and
   `cost` would name a session the browser does not list.
 - A fork's `summary.json` names `parent_session_id`, and its log replays the parent's
   turns under the same `prompt_id`. Turns whose prompt id an ancestor in the fork chain
