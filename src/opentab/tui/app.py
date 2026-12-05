@@ -1371,11 +1371,19 @@ class App:
             else:
                 self.notify("session not in the current scope", "error")
         elif item.kind == "explorer":
-            # The today line: leave Home for the explorer as it was, on today when the
-            # time view shows it. Esc there does not come back; `.` does.
+            # The today line: the explorer's top level, time browse on today, whatever
+            # Home was opened over (`.` is the way back to that). Esc climbs back here.
             self.home = False
-            if self.view == "browse" and self.browse_mode == "time":
-                self.select_date(item.key)
+            self._home_return = False
+            self._trend_return = None
+            self.set_browse_mode("time")
+            for _ in range(8):  # session -> zoom drills -> browse
+                if self.view == "browse":
+                    break
+                self.drill_out()
+            self._home_return = False
+            self.home = False
+            self.select_date(item.key)
         elif item.kind in ("day", "chartday"):
             if self.drill_into_date(item.key):
                 self._home_return = True
@@ -10442,7 +10450,13 @@ class App:
                 return True
             if self._on_subagents_tab() and self.close_subagent_drill():
                 return True
-            self.drill_out()  # session -> zoom -> browse; no-op when browsing
+            if self.view == "browse":
+                # The explorer's top level: one more step up is Home, the top of the
+                # ladder -- unless the user chose to start in the explorer instead.
+                if self.home_on_start:
+                    self.open_home()
+                return True
+            self.drill_out()  # session -> zoom -> browse
             return True
         if act == "cycle_panel_back":
             if self.view == "browse":
