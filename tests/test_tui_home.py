@@ -1,0 +1,368 @@
+from datetime import date, datetime, timedelta
+from unittest.mock import patch
+
+import opentab as ot
+from opentab.tui.views import home as home_views
+
+from tests._support import FakeScreen, _model_row, app_with, screen_text, workflow
+
+NOW = datetime(2026, 6, 20, 15, 0, 0)
+TODAY = NOW.date()
+
+
+def _session(sid, when, cost=1.0, title=None, worked=None):
+    return home_views.HomeSession(sid, when, when, cost, "", title or sid, worked)
+
+
+def _history(days, cost, start=1):
+    return [
+        _session(f"h{i}", f"{(TODAY - timedelta(days=i)).isoformat()} 12:00:00", cost)
+        for i in range(start, start + days)
+    ]
+
+
+def _cockpit(**over):
+    base = dict(
+        now=NOW,
+        live=(),
+        last=None,
+        today=6.0,
+        usual_day=2.0,
+        burn=None,
+        cache_hit=None,
+        spark=tuple(float(i % 5) for i in range(30)),
+        week=14.0,
+        usual_week=14.0,
+        month=60.0,
+        usual_month=40.0,
+        models=(("anthropic/opus", 30.0), ("openai/gpt", 10.0)),
+        projects=(("/tmp/web", 25.0), ("/tmp/api", 15.0)),
+        outliers=(),
+    )
+    base.update(over)
+    return home_views.Cockpit(**base)
+
+
+def test_spend_windows_compare_each_window_to_the_periods_before_it():
+    daily = home_views.daily_spend(
+        _history(40, 2.0) + [_session("t", f"{TODAY.isoformat()} 09:00:00", 6.0)]
+    )
+    spend = home_views.spend_windows(daily, TODAY)
+    assert spend["today"] == 6.0 and spend["usual_day"] == 2.0
+    assert spend["week"] == 6.0 + 6 * 2.0 and spend["usual_week"] == 14.0
+    assert len(spend["spark"]) == 30 and spend["spark"][-1] == 6.0
+
+
+def test_no_history_has_no_usual_rather_than_zero():
+    spend = home_views.spend_windows({TODAY.isoformat(): 3.0}, TODAY)
+    assert spend["usual_day"] is None and spend["usual_week"] is None
+
+
+def test_burn_is_todays_spend_per_worked_hour():
+    today = f"{TODAY.isoformat()} 09:00:00"
+    sessions = [_session("a", today, 6.0, worked=1800), _session("b", today, 3.0, worked=1800)]
+    assert home_views.burn_rate(sessions, TODAY) == 9.0
+    assert home_views.burn_rate([_session("c", today, 6.0)], TODAY) is None
+
+
+def test_live_means_active_in_the_last_twenty_minutes():
+    assert home_views.is_live(_session("a", "2026-06-20 14:45:00"), NOW)
+    assert not home_views.is_live(_session("b", "2026-06-20 14:30:00"), NOW)
+
+
+def test_an_ordinary_week_has_no_outliers():
+    sessions = _history(40, 2.0, start=0)
+    assert home_views.find_outliers(sessions, home_views.daily_spend(sessions), TODAY) == []
+
+
+def test_outliers_name_a_pricey_session_a_spike_day_and_a_model_shift():
+    sessions = _history(40, 2.0, start=7) + [
+        _session("big", f"{TODAY.isoformat()} 10:00:00", 30.0, "refactor")
+    ]
+    found = home_views.find_outliers(
+        sessions,
+        home_views.daily_spend(sessions),
+        TODAY,
+        recent_models=[("x/opus", 30.0), ("x/haiku", 1.0)],
+        earlier_models=[("x/opus", 1.0), ("x/haiku", 9.0)],
+    )
+    assert [o.kind for o in found] == ["session", "day", "model"]
+    assert found[0].key == "big" and "15×" in found[0].text
+    assert found[1].text.startswith("Sat 06-20:")
+    assert found[2].key == "x/opus" and "97%" in found[2].text
+
+
+def test_column_chart_and_meter_scale_to_their_cells():
+    assert home_views.column_chart([0.0, 1.0, 2.0], 2) == ["  █", " ██"]
+    assert home_views.column_chart([0.0, 0.0], 2) == ["  ", "▁▁"]
+    assert home_views.meter(0.5, 4) == "██  "
+    assert home_views.meter(2.0, 4) == "████"
+
+
+def test_layout_has_the_strip_and_four_tiles_side_by_side():
+    live = home_views.LiveSession(_session("run", "2026-06-20 14:55:00", 4.0, "fix login"), 0.71)
+    layout = home_views.home_layout(_cockpit(live=(live,)), 120, home_views.HEAVY_GLYPHS)
+    text = "\n".join(layout.lines)
+    for title in ("NOW", "LAST 30 DAYS", "MODELS", "PROJECTS", "WORTH A LOOK"):
+        assert title in text
+    assert "ctx" in text and "71%" in text and "300% of a usual day" in text
+    kinds = [item.kind for item in layout.items]
+    assert kinds[0] == "session" and kinds[1] == "day"
+    assert {"trends", "model", "project"} <= set(kinds)
+    models = [item for item in layout.items if item.kind == "model"]
+    assert models[0].column > 60  # the Models tile sits in the right-hand column
+    assert all(len(line) == 120 for line in layout.lines)
+
+
+def test_layout_stacks_on_a_narrow_screen_and_grows_into_spare_height():
+    narrow = home_views.home_layout(_cockpit(), 80)
+    assert all(item.column < 10 for item in narrow.items)
+    short = home_views.home_layout(_cockpit(), 120)
+    tall = home_views.home_layout(_cockpit(), 120, height=len(short.lines) + 10)
+    assert len(short.lines) < len(tall.lines) <= len(short.lines) + 10
+
+
+def test_models_wait_for_the_scan_and_nothing_running_points_at_the_last_session():
+    last = _session("last", "2026-06-20 10:00:00", 2.0, "old task")
+    layout = home_views.home_layout(_cockpit(models=None, last=last), 120)
+    text = "\n".join(layout.lines)
+    assert "loading…" in text and "Nothing running · last: old task" in text
+    assert layout.items[0].kind == "session" and layout.items[0].key == "last"
+
+
+class _FrameScreen(FakeScreen):
+    def erase(self):
+        self.cells.clear()
+
+    def refresh(self):
+        pass
+
+
+def _home_app():
+    today = date.today()
+    rows = [
+        workflow(f"s{i}", f"{(today - timedelta(days=i)).isoformat()} 10:00:00", cost=1.0 + i)
+        for i in range(3)
+    ]
+    app = app_with(rows)
+    app.args = ot.parse_args(["--no-state"])
+    app._model_by_root = {w.id: [_model_row("anthropic/opus", w.total_cost, 100)] for w in rows}
+    app._models_loaded = True  # run() loads models right after the first frame
+    app.open_home()
+    return app
+
+
+def _draw(app, height=40, width=130):
+    screen = _FrameScreen(height, width)
+    with patch("curses.color_pair", return_value=0), patch("curses.curs_set"), patch(
+        "opentab.sources.source_cycle", return_value=["claude"]
+    ):
+        app.renderer.draw(screen)
+    return screen_text(screen)
+
+
+def test_home_paints_the_cockpit_with_a_short_footer():
+    app = _home_app()
+    text = _draw(app)
+    assert "NOW" in text and "LAST 30 DAYS" in text and "WORTH A LOOK" in text
+    assert "subagents" not in text  # the busy header stays in the explorer
+    footer = [entry.id for entry in ot.keymap.footer_entries(app)]
+    assert footer == [
+        "home-enter",
+        "home-move",
+        "home-panels",
+        "home-launch",
+        "trends",
+        "prices",
+        "home-close",
+        "home-quit",
+        "help",
+    ]
+
+
+def test_a_day_opened_from_home_returns_with_the_cursor_kept():
+    app = _home_app()
+    _draw(app)
+    index = next(i for i, it in enumerate(app.home_items()) if it.kind == "day")
+    app.home_index = index
+    app.handle_key(None, 10)
+    assert app.view == "zoom" and not app.home
+    app.handle_key(None, 27)
+    assert app.home and app.home_index == index
+
+
+def test_the_last_session_opens_and_esc_comes_back_to_home():
+    app = _home_app()
+    _draw(app)
+    assert app.home_items()[0].kind == "session"
+    app.home_index = 0
+    app.handle_key(None, 10)
+    assert app.view == "session" and not app.home
+    assert ot.keymap.BY_ID["esc"].text(app) == "back to Home"
+    app.handle_key(None, 27)
+    assert app.home and app.view == "browse"
+
+
+def test_left_right_cross_tile_columns():
+    app = _home_app()
+    _draw(app)
+    items = app.home_items()
+    app.home_index = next(i for i, it in enumerate(items) if it.kind == "trends")
+    app.handle_key(None, ord("l"))
+    assert items[app.home_index].column > items[0].column + 40
+    app.handle_key(None, ord("h"))
+    assert items[app.home_index].column < 10
+
+
+def test_week_cell_opens_trends_above_home_and_closing_lands_back():
+    app = _home_app()
+    _draw(app)
+    app.home_index = next(
+        i for i, it in enumerate(app.home_items()) if it.kind == "trends" and it.key == "Weekly"
+    )
+    app.handle_key(None, 10)
+    assert app.overlay_top == "trends" and app.trend_tabs[app.trend_tab] == "Weekly"
+    app.handle_key(None, ord("q"))
+    assert app.overlay_top == "home"
+
+
+def test_mode_keys_leave_home_and_dot_comes_back():
+    app = _home_app()
+    app.handle_key(None, ord("p"))
+    assert not app.home and app.browse_mode == "projects"
+    app.handle_key(None, ord("."))
+    assert app.home
+
+
+def test_startup_preference_toggles_and_round_trips_through_state():
+    app = _home_app()
+    app.handle_key(None, ord("!"))
+    assert app.home_on_start is False
+    fresh = app_with([])
+    ot.persistence.state.apply_state(fresh, None, {"home_on_start": False})
+    assert fresh.home_on_start is False
+
+
+def test_context_outlook_reads_fill_trend_and_turns_left():
+    fill, trend, left = home_views.context_outlook([10_000, 20_000, 30_000, 40_000], 100_000)
+    assert fill == 0.4 and trend == "↑" and left == 6
+    assert home_views.context_outlook([50_000, 50_000, 50_000], 100_000)[1:] == ("→", None)
+    assert home_views.context_outlook([], 100_000) == (None, "", None)
+
+
+def test_month_pace_projects_the_calendar_month():
+    daily = {"2026-06-01": 10.0, "2026-06-10": 20.0, "2026-05-15": 40.0}
+    pace, last = home_views.month_pace(daily, date(2026, 6, 15))
+    assert pace == 30.0 / 15 * 30 and last == 40.0
+    assert home_views.month_pace(daily, date(2026, 6, 2))[0] is None  # too early to tell
+
+
+def test_plan_gauges_read_the_limits_report_as_of_now():
+    now = NOW.replace(tzinfo=None).timestamp()
+    report = {
+        "plans": [
+            {
+                "tier": "plus",
+                "limits": [
+                    {
+                        "limit": "7d",
+                        "used_pct": 50,
+                        "used_pct_estimate": 62.4,
+                        "resets_at": now + 3 * 86400,
+                        "pace": {"hits_limit_at": now + 86400},
+                    },
+                    {"limit": "5h", "used_pct": 85, "resets_at": now + 1800},
+                ],
+            },
+            {
+                "tier": "claude_max_5x",
+                "limits": [{"limit": "7d", "used_pct": 90, "resets_at": now - 1}],
+            },
+        ]
+    }
+    plus, max_plan = home_views.plan_gauges(report, now)
+    assert (plus.name, plus.week, plus.week_approx, plus.week_reset) == ("Plus", 62.4, True, "3d")
+    assert plus.short == 85 and plus.short_reset == "30m" and plus.runs_out
+    assert max_plan.name == "Max" and max_plan.week is None and max_plan.week_reset == "reset"
+    assert home_views.plan_gauges(None, now) == ()
+
+
+def test_cockpit_alerts_cover_context_plans_cache_pace_and_retention():
+    live = home_views.LiveSession(
+        _session("run", "2026-06-20 14:55:00", 4.0, "fix"), 0.9, turns_left=3
+    )
+    plan = home_views.PlanGauge("Plus", 70.0, False, "3d", 85.0, "30m", "")
+    alerts = home_views.cockpit_alerts(
+        [live],
+        [plan],
+        today=TODAY,
+        cache_hit=0.6,
+        cache_usual=0.9,
+        cache_prompt=1_000_000,
+        pace=200.0,
+        last_month=100.0,
+        retention=[("Claude Code", 30, 4)],
+    )
+    texts = [a.text for a in alerts]
+    assert texts[0] == "context 90%, full in ~3 turns · fix"
+    assert texts[1] == "Plus 5h window at 85%, resets in 30m"
+    assert texts[2] == "Claude Code deletes history after 30 days: 4 sessions go this week"
+    assert texts[3] == "cache hit 60% today, usually 90%"
+    assert texts[4].startswith("on pace for $200.00 this month, 2.0×")
+    quiet = home_views.cockpit_alerts([], [], today=TODAY, cache_hit=0.9, cache_usual=0.92)
+    assert quiet == []
+
+
+def test_typical_session_ignores_crumbs_and_caps_the_ratio():
+    crumbs = [
+        _session(f"c{i}", f"{(TODAY - timedelta(days=10)).isoformat()} 10:00:00", 0.01)
+        for i in range(9)
+    ]
+    real = [
+        _session(f"r{i}", f"{(TODAY - timedelta(days=12)).isoformat()} 10:00:00", 1.0)
+        for i in range(5)
+    ]
+    big = _session("big", f"{TODAY.isoformat()} 09:00:00", 50.0, "huge")
+    found = home_views.find_outliers(crumbs + real + [big], {}, TODAY)
+    assert found[0].text.startswith("$50.00 session, >20× typical")
+
+
+def test_layout_numbers_the_panels_and_hints_every_cell():
+    layout = home_views.home_layout(_cockpit(), 120, keys={"select": "Enter", "days": "h/l"})
+    text = "\n".join(layout.lines)
+    for n, name in enumerate(home_views.PANELS, 1):
+        assert f"[{n}] {name}" in text
+    assert {item.panel for item in layout.items} >= {1, 2, 3, 4}
+    assert all(item.hint.startswith("Enter opens") for item in layout.items)
+    day = next(item for item in layout.items if item.kind == "chartday")
+    assert day.key == TODAY.isoformat() and "h/l walk the days" in day.hint
+
+
+def test_panel_keys_jump_and_h_l_walk_the_chart_days():
+    app = _home_app()
+    _draw(app)
+    app.handle_key(None, ord("2"))
+    assert app.home_selected().panel == 2 and app.home_selected().kind == "chartday"
+    app.handle_key(None, ord("h"))
+    app.handle_key(None, ord("h"))
+    assert app.home_selected().key == (date.today() - timedelta(days=2)).isoformat()
+    app.handle_key(None, ord("1"))
+    assert app.home_selected().panel == 1
+    text = _draw(app)
+    assert "› Enter opens" in text
+
+
+def test_tab_steps_through_panels_and_wraps():
+    app = _home_app()
+    _draw(app)
+    panels = sorted({it.panel for it in app.home_items()})  # empty panels are skipped
+    app.handle_key(None, ord("1"))
+    seen = [app.home_selected().panel]
+    for _ in range(len(panels) - 1):
+        app.handle_key(None, 9)  # Tab
+        seen.append(app.home_selected().panel)
+    assert seen == panels
+    app.handle_key(None, 9)
+    assert app.home_selected().panel == panels[0]  # wraps
+    app.handle_key(None, ot.curses.KEY_BTAB)
+    assert app.home_selected().panel == panels[-1]

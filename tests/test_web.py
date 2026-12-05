@@ -1736,6 +1736,7 @@ const document = {
 };
 let STARTUP_WARNINGS=[], WHATS_NEW_OPEN=false, THEMEPICK=false;
 let WHATIF={open:false,i:0}, PRICES={open:false}, TRENDS={open:false}, RANGE={pick:false}, TAGPICK=null;
+let HOME={open:false, retHash:null}; function openHome(){}
 let META={demo:false}, BROWSE='time', FOCUS='', TAB='', MODE='real', MSUB=null, TURN_DRILL=null, RETURN=null, W=[];
 let TRACE=null;
 let opened=0, closed=0;
@@ -3463,6 +3464,7 @@ const document = {
 let location = {hash: '#/m/2026-09'};
 let STARTUP_WARNINGS = [], WHATS_NEW_OPEN = false, THEMEPICK = false;
 let WHATIF = {open:false}, PRICES = {open:false}, RANGE = {pick:false}, TAGPICK = null;
+let HOME = {open:false, retHash:null}; function openHome() {}
 let TRENDS = {open:true, tab:'Models', drill:{kind:'model', key:'target'}, drillTab:'Economics'};
 let META = {demo:false}, BROWSE = 'time', FOCUS = '', TAB = 'Models', MODE = 'real';
 let MSUB = null, TURN_DRILL = null, NODE_DRILL = null, RETURN = null, W = [], FILTER = '';
@@ -5141,3 +5143,81 @@ process.stdout.write(JSON.stringify(out));
     assert got["static"] == ["2026-10-07", "2026-09-07", "2026-09-01"]
     # Live pages and files without a parseable export date keep the viewer's clock.
     assert got["live"] == got["now"] and got["fallback"] == got["now"]
+
+
+def test_web_home_digest_matches_the_tui_arithmetic():
+    from datetime import date, timedelta
+
+    from opentab.tui.views import home as home_views
+
+    node = shutil.which("node")
+    if node is None:
+        print("SKIP JavaScript Home execution: Node.js is not installed (required in CI)")
+        return
+    js = _js_source()
+    names = (
+        "homeMedian",
+        "homeRatio",
+        "homeDaily",
+        "homeWindows",
+        "homePace",
+        "homeOutliers",
+        "addDays",
+        "daysInMonth",
+    )
+    functions = "\n".join(
+        re.search(r"function " + name + r"\([^)]*\) \{.*?\n\}", js, re.S)[0] for name in names
+    )
+    consts = "\n".join(
+        re.search(r"const " + name + r" = .*?;\n", js, re.S)[0]
+        for name in ("H_WEEKDAYS", "H_LIMITS", "homeWeekday")
+    )
+    today = date(2026, 6, 20)
+    rows = []
+    for i in range(1, 40):  # a steady history, then a pricey session and a spike day
+        day = (today - timedelta(days=i)).isoformat()
+        rows.append({"id": f"h{i}", "title": f"h{i}", "date": f"{day} 12:00:00", "api": 2.0})
+    rows.append({"id": "big", "title": "big", "date": f"{today.isoformat()} 09:00:00", "api": 30.0})
+    sessions = [
+        home_views.HomeSession(r["id"], r["date"], r["date"], r["api"], "", r["title"])
+        for r in rows
+    ]
+    daily = home_views.daily_spend(sessions)
+    spend = home_views.spend_windows(daily, today)
+    pace, last_month = home_views.month_pace(daily, today)
+    outliers = home_views.find_outliers(sessions, daily, today)
+    result = subprocess.run(
+        [
+            node,
+            "-e",
+            f"""
+const money = v => '$' + v.toFixed(2);
+{consts}
+{functions}
+const ws = {json.dumps(rows)}, costOf = w => w.api, today = '{today.isoformat()}';
+const daily = homeDaily(ws, costOf);
+process.stdout.write(JSON.stringify({{
+  win: homeWindows(daily, today), pace: homePace(daily, today),
+  outliers: homeOutliers(ws, costOf, daily, today, [], []),
+}}));
+""",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    got = json.loads(result.stdout)
+    win = got["win"]
+    assert (win["today"], win["usualDay"], win["week"], win["usualWeek"]) == (
+        spend["today"],
+        spend["usual_day"],
+        spend["week"],
+        spend["usual_week"],
+    )
+    assert (win["month"], win["usualMonth"]) == (spend["month"], spend["usual_month"])
+    assert win["spark"] == list(spend["spark"])
+    assert got["pace"]["pace"] == pace and got["pace"]["lastMonth"] == last_month
+    assert len(outliers) >= 2  # the pricey session and the spike day both fire
+    assert [(o["kind"], o["key"], o["text"]) for o in got["outliers"]] == [
+        (o.kind, o.key, o.text) for o in outliers
+    ]

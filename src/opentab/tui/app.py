@@ -11,6 +11,7 @@ import sqlite3
 import sys
 import time
 from collections import defaultdict
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import NamedTuple
 
@@ -68,6 +69,7 @@ from opentab.accounting.pricing import (
     model_price,
     price_cache_meta,
     refresh_model_prices,
+    row_context_window,
 )
 from opentab.accounting.tools import tool_calls_from_turns
 from opentab.annotations import (
@@ -110,9 +112,11 @@ from opentab.tui.price_worker import PriceRefreshJob
 from opentab.tui.range_picker import FOCUSES, PRESETS, RangePicker
 from opentab.tui.renderer import Renderer
 from opentab.tui.search_workspace import SearchWorkspace
+from opentab.tui.views import home as home_views
 from opentab.tui.work_workspace import WorkWorkspace
 from opentab.util import (
     DULL_AGENT_NAMES,
+    context_size,
     fuzzy_score,
     model_row_split,
     month_bounds,
@@ -122,6 +126,7 @@ from opentab.util import (
     resolve_project_root,
     resolve_range_bounds,
     tool_namespace,
+    unicode_screen,
     workflow_fuzzy_score,
 )
 from opentab.work_items import WorkItems, WorkRoot, aggregate_work_items
@@ -570,8 +575,15 @@ class App:
         self.whats_new_marker_to_save: str | None = None
         self.last_announced_version: str | None = None
         self._whats_new_hint_pending = False
-        self._overlays: list[str] = []  # T/P open order; the last one is on top
+        self._overlays: list[str] = []  # Home/T/P open order; the last one is on top
         self.trends = False
+        # Home: the landing digest. Its rows jump into existing views; leaving the view
+        # a Home row opened (Esc out to browse) brings Home back.
+        self.home_on_start = True
+        self.home_index = 0
+        self.home_chart_day = home_views.CHART_DAYS - 1  # the chart cursor starts on today
+        self._home_return = False
+        self._home_cache: tuple | None = None
         self.trend_tab = 0
         self.trend_month_index = 0
         self.trend_week_index = 0
@@ -811,6 +823,14 @@ class App:
         self._set_overlay("trends", on)
 
     @property
+    def home(self) -> bool:
+        return "home" in self._overlays
+
+    @home.setter
+    def home(self, on: bool) -> None:
+        self._set_overlay("home", on)
+
+    @property
     def show_prices(self) -> bool:
         return "prices" in self._overlays
 
@@ -842,6 +862,347 @@ class App:
         self.trend_row_index = 0
         self.trend_drill = None
         self.trend_focus = False  # land unfocused (arrows pick tabs)
+
+    def open_home(self) -> None:
+        # Home sits under whatever opens from it (Trends, Prices), so closing those
+        # lands back here; opening a session hides it and Esc brings it back.
+        self._home_return = False
+        self.home = True
+
+    def _home_live(self, session: home_views.HomeSession) -> home_views.LiveSession:
+        # Model, turns and context outlook from the session's turn rows. Those are a
+        # lazy session extra: read only for the few running sessions, after the first frame.
+        if not self._models_loaded or not self.session_supports_turns(session.id):
+            return home_views.LiveSession(session, None)
+        rows = [r for r in self.session_turn_rows(session.id) if not r.get("depth")]
+        sized = [r for r in rows if context_size(r) > 0]
+        if not sized:
+            return home_views.LiveSession(session, None)
+        fill, trend, left = home_views.context_outlook(
+            [context_size(r) for r in sized], row_context_window(sized[-1])
+        )
+        prompts = {r.get("prompt_id") for r in rows if r.get("prompt_id")}
+        return home_views.LiveSession(
+            session,
+            fill,
+            model=str(sized[-1].get("model_name") or ""),
+            turns=len(prompts) or len(rows),
+            trend=trend,
+            turns_left=left,
+        )
+
+    def _home_cache_rates(self, workflows, days: set[str]) -> tuple[float | None, int]:
+        prompt = read = 0
+        for w in workflows:
+            if w.created_at[:10] not in days:
+                continue
+            for row in self.model_mix(w.id):
+                uncached, _out, _reasoning, cache_read, cache_write = model_row_split(row)
+                prompt += uncached + cache_read + cache_write
+                read += cache_read
+        return (read / prompt if prompt > 0 else None), prompt
+
+    def _home_retention(self, sessions, now: datetime) -> list[tuple[str, int, int]]:
+        # Harness history that deletes itself: Claude Code prunes transcripts idle for
+        # cleanupPeriodDays. Count the sessions that go within the coming week.
+        if self.store.demo or not any(s.source == "Claude Code" for s in sessions):
+            return []
+        from opentab.stores.claude import claude_retention
+
+        days = claude_retention().days
+        if not days:
+            return []
+        cutoff = (now - timedelta(days=days - home_views.RETENTION_SOON_DAYS)).strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
+        expiring = sum(
+            1 for s in sessions if s.source == "Claude Code" and (s.last_active or "") < cutoff
+        )
+        return [("Claude Code", days, expiring)]
+
+    def home_plans_report(self) -> dict | None:
+        # Subscription plans come from the Plans feature when this build has it.
+        reader = getattr(self, "visible_plans_report", None)
+        return reader() if callable(reader) else None
+
+    def home_cockpit(self) -> home_views.Cockpit:
+        """Rollup inputs for the Home cockpit, memoized per data/price/minute state."""
+        now = datetime.now()
+        workflows = self.all_workflows
+        key = (
+            id(workflows),
+            len(workflows),
+            self._models_loaded,
+            self.show_api_prices,
+            now.strftime("%Y-%m-%d %H:%M"),
+            self.store.demo,
+            self.range_label(),
+            id(self.home_plans_report()),
+        )
+        if self._home_cache is not None and self._home_cache[0] == key:
+            return replace(self._home_cache[1], chart_day=self.home_chart_day)
+        r = self.renderer
+        combined = len({w.source for w in workflows}) > 1
+        sessions = [
+            home_views.HomeSession(
+                w.id,
+                w.created_at,
+                w.ended_at or w.created_at,
+                w.total_cost,
+                r._source_abbrev(w) if combined else "",
+                r.session_marks(w) + r.titled(w),
+                w.worked_seconds,
+                w.source,
+            )
+            for w in workflows
+        ]
+        today = now.date()
+        daily = home_views.daily_spend(sessions)
+        spend = home_views.spend_windows(daily, today)
+        pace, last_month = home_views.month_pace(daily, today)
+        newest = sorted(sessions, key=lambda x: x.last_active or x.started, reverse=True)
+        live = tuple(
+            self._home_live(x)
+            for x in newest[: home_views.LIVE_LIMIT]
+            if home_views.is_live(x, now)
+        )
+        plans = home_views.plan_gauges(self.home_plans_report(), time.time())
+        models = None
+        cache_hit = cache_usual = None
+        cache_prompt = 0
+        recent_models: list[tuple[str, float]] = []
+        earlier_models: list[tuple[str, float]] = []
+        if self._models_loaded:
+            models = tuple((n, float(it["cost"])) for n, it in self.aggregate_models(workflows))
+            week_start = (today - timedelta(days=6)).isoformat()
+            month_start = (today - timedelta(days=36)).isoformat()
+            recent = [w for w in workflows if w.created_at[:10] >= week_start]
+            earlier = [w for w in workflows if month_start <= w.created_at[:10] < week_start]
+            recent_models = [(n, float(it["cost"])) for n, it in self.aggregate_models(recent)]
+            earlier_models = [(n, float(it["cost"])) for n, it in self.aggregate_models(earlier)]
+            cache_hit, cache_prompt = self._home_cache_rates(workflows, {today.isoformat()})
+            prior = {(today - timedelta(days=i)).isoformat() for i in range(1, 8)}
+            cache_usual, _prompt = self._home_cache_rates(workflows, prior)
+        alerts = home_views.cockpit_alerts(
+            live,
+            plans,
+            today=today,
+            cache_hit=cache_hit,
+            cache_usual=cache_usual,
+            cache_prompt=cache_prompt,
+            pace=pace,
+            last_month=last_month,
+            retention=self._home_retention(sessions, now),
+        )
+        alerts += home_views.find_outliers(sessions, daily, today, recent_models, earlier_models)
+        cockpit = home_views.Cockpit(
+            now=now,
+            live=live,
+            last=newest[0] if newest else None,
+            today=spend["today"],
+            usual_day=spend["usual_day"],
+            burn=home_views.burn_rate(sessions, today),
+            cache_hit=cache_hit,
+            spark=spend["spark"],
+            week=spend["week"],
+            usual_week=spend["usual_week"],
+            month=spend["month"],
+            usual_month=spend["usual_month"],
+            models=models,
+            projects=tuple(
+                (name, float(item["cost"])) for name, item in self.project_rows(workflows)
+            ),
+            outliers=tuple(alerts),
+            range_label=self.range_label(),
+            plans=plans,
+            pace=pace,
+            chart_day=self.home_chart_day,
+        )
+        self._home_cache = (key, cockpit)
+        return cockpit
+
+    def home_layout(self, width: int = 120, height: int | None = None) -> home_views.HomeLayout:
+        glyphs = home_views.HEAVY_GLYPHS if unicode_screen() else home_views.ASCII_GLYPHS
+        keys = {
+            "select": self.keymap.label("home", "select"),
+            "launch": "" if self.store.demo else self.keymap.label("home", "launch"),
+            "days": "/".join(
+                filter(None, (self.keymap.label("home", a) for a in ("left", "right")))
+            ),
+        }
+        return home_views.home_layout(self.home_cockpit(), width, glyphs, keys, height)
+
+    def home_items(self) -> tuple[home_views.HomeItem, ...]:
+        # The cells the last frame drew, so key ordinals match the screen.
+        size = getattr(self, "_home_size", (120, None))
+        return self.home_layout(*size).items
+
+    def home_selected(self) -> home_views.HomeItem | None:
+        items = self.home_items()
+        return items[max(0, min(self.home_index, len(items) - 1))] if items else None
+
+    def open_home_item(self) -> None:
+        item = self.home_selected()
+        if item is None:
+            return
+        if item.kind == "session":
+            if self.drill_into_session(item.key):
+                self._home_return = True
+            else:
+                self.notify("session not in the current scope", "error")
+        elif item.kind in ("day", "chartday"):
+            if self.drill_into_date(item.key):
+                self._home_return = True
+            else:
+                self.notify(f"no sessions on {item.key}", "error")
+        elif item.kind == "trends":
+            self.open_trends()  # floats above Home; closing it lands back here
+            if item.key in self.trend_tabs:
+                self.trend_tab = self.trend_tabs.index(item.key)
+        elif item.kind == "note":
+            if item.key.startswith("retention:"):
+                self.notify(
+                    'keep Claude Code history: set "cleanupPeriodDays" in ~/.claude/settings.json'
+                )
+            elif callable(getattr(self, "open_plans", None)):
+                self.open_plans()
+            else:
+                self.notify("subscription details live in the Plans overlay")
+        else:
+            tab, kind = {"model": ("Models", "model"), "project": ("Projects", "project")}[
+                item.kind
+            ]
+            self.open_trends()
+            if tab not in self.trend_tabs:
+                return
+            self.trend_tab = self.trend_tabs.index(tab)
+            keys = self.trend_ranked_keys()
+            if item.key in keys:
+                self.trend_row_index = keys.index(item.key)
+                self.trend_drill = (kind, item.key)
+                self.trend_drill_index = 0
+                self.trend_drill_tab = 0
+                self.trend_drill_scroll = 0
+
+    def _home_panel(self, panel: int) -> None:
+        index = next((i for i, it in enumerate(self.home_items()) if it.panel == panel), None)
+        if index is None:
+            self.notify(f"nothing to open in {home_views.PANELS[panel - 1].title()}", "error")
+        else:
+            self.home_index = index
+
+    def _home_hop(self, items, right: bool) -> None:
+        # Left/right cross to the nearest cell in the neighbouring tile column.
+        if not items:
+            return
+        cur = items[max(0, min(self.home_index, len(items) - 1))]
+        side = [
+            (abs(it.line - cur.line), i)
+            for i, it in enumerate(items)
+            if (it.column > cur.column if right else it.column < cur.column)
+        ]
+        if side:
+            self.home_index = min(side)[1]
+
+    def _home_key(self, key: int | str, stdscr: curses.window | None = None) -> bool:
+        if key == 3:  # Ctrl-C
+            return False
+        if self.launch_menu is not None:
+            return self.handle_launch_key(key)
+        act = self.keymap.action("home", key)
+        items = self.home_items()
+        n = len(items)
+        if act in ("down", "up", "page_down", "page_up", "top", "bottom"):
+            step = 3 if act.startswith("page_") else 1
+            if act in ("up", "page_up"):
+                step = -step
+            target = 0 if act == "top" else n - 1 if act == "bottom" else self.home_index + step
+            self.home_index = max(0, min(target, max(0, n - 1)))
+        elif act in ("left", "right"):
+            item = items[min(self.home_index, n - 1)] if n else None
+            step = 1 if act == "right" else -1
+            last = home_views.CHART_DAYS - 1
+            if (
+                item is not None
+                and item.kind == "chartday"
+                and 0 <= self.home_chart_day + step <= last
+            ):
+                self.home_chart_day += step  # walk the chart's day cursor
+            else:
+                self._home_hop(items, act == "right")
+        elif act in ("panel_1", "panel_2", "panel_3", "panel_4", "panel_5"):
+            self._home_panel(int(act[-1]))
+        elif act in ("next_panel", "prev_panel"):
+            # Step to the next panel that has a cell, wrapping around.
+            panels = sorted({it.panel for it in items})
+            if panels:
+                cur = items[min(self.home_index, n - 1)].panel
+                step = 1 if act == "next_panel" else -1
+                pos = panels.index(cur) if cur in panels else 0
+                self._home_panel(panels[(pos + step) % len(panels)])
+        elif act == "select":
+            self.open_home_item()
+        elif act == "close":
+            self.home = False
+        elif act == "quit":
+            return False
+        elif act == "toggle_start":
+            self.home_on_start = not self.home_on_start
+            self.notify(
+                "OpenTab opens on Home" if self.home_on_start else "startup lands in browse"
+            )
+        elif act in ("mode_time", "mode_projects", "mode_harnesses", "mode_machines"):
+            self.home = False
+            self.set_browse_mode(act[len("mode_") :])
+        elif act == "launch":
+            item = items[min(self.home_index, n - 1)] if n else None
+            if self.store.demo:
+                self.notify("launch disabled in demo mode", "error")
+            elif item is None or item.kind != "session":
+                self.notify("resume works on a session row", "error")
+            else:
+                session = next((w for w in self.all_workflows if w.id == item.key), None)
+                if session is not None:
+                    self.launch_workflow(session)  # the picker floats over Home
+        elif act == "trends":
+            self.open_trends()
+        elif act == "prices":
+            self.open_prices()
+        elif act == "help":
+            self.help, self.help_scroll = True, 0
+        elif act == "conversation_search":
+            self.open_conversation_search()
+        elif act == "whats_new":
+            self.open_whats_new()
+        elif act == "theme":
+            self.open_theme_menu()
+        elif act == "harness":
+            self.open_harness_picker()
+        elif act == "machine" and (self.machines_present or self.machine_filter):
+            self.open_machine_menu()
+        elif act == "demo_toggle":
+            self.toggle_demo()
+        elif act == "api_prices":
+            self.toggle_api_prices()
+        elif act == "range":
+            self.prompt_range(stdscr)
+        elif act == "reload":
+            self.reload()
+        return True  # everything else is swallowed, like the other overlays
+
+    def _mouse_home(
+        self, my: int, mx: int, up: bool, down: bool, click: bool, double: bool
+    ) -> bool:
+        n = len(self.home_items())
+        if up or down:
+            self.home_index = max(0, min(self.home_index + (1 if down else -1), max(0, n - 1)))
+            return True
+        target = self.renderer.hit(my, mx) if (click or double) else None
+        if target and target[0] == "homerow":
+            self.home_index = max(0, min(target[1], max(0, n - 1)))
+            if double:
+                self.open_home_item()
+        return True
 
     def open_prices(self) -> None:
         self.show_prices = True
@@ -5284,6 +5645,8 @@ class App:
         self.trend_row_index = 0
         self.trend_cursor = None
         self._trend_return = None
+        self._home_return = False
+        self._home_cache = None
         self.cal_cursor = None
         self.trend_month_index = 0
         self.trend_week_index = 0
@@ -7214,6 +7577,7 @@ class App:
             return
         self._clear_changes()
         self._tools_return = None
+        self._home_return = False
         # Remember where we were in the mode we're leaving (session, tab, drills and all),
         # then restore the target mode's remembered spot if we've been there -- otherwise
         # open it fresh at the top. The snapshot is value-anchored, so it self-heals against
@@ -7273,6 +7637,7 @@ class App:
 
     def drill_in(self) -> None:
         if self.view == "browse":
+            self._home_return = False  # a fresh drill from browse; a Home jump re-arms it
             item = (
                 self.selected_machine_summary
                 if self.browse_mode == "machines"
@@ -7396,6 +7761,11 @@ class App:
                 self.view = "browse"
                 self._clear_zoom_drills()
                 self._reopen_trends(self._trend_return)
+            elif self._home_return:
+                # A Home row opened the session; its day scope is not a navigation step.
+                self.view = "browse"
+                self._clear_zoom_drills()
+                self._return_home()
         elif self.view == "zoom":
             if self.zoom_model:
                 # Popped FIRST: a model drill is a membership filter layered on top of
@@ -7440,7 +7810,14 @@ class App:
                 self._clear_zoom_drills()
                 if self._trend_return is not None:
                     self._reopen_trends(self._trend_return)
+                elif self._home_return:
+                    self._return_home()
         self.scroll = 0
+
+    def _return_home(self) -> None:
+        # Esc out of what a Home row opened: back to Home with its cursor kept.
+        self._home_return = False
+        self.home = True
 
     def _reopen_trends(self, ret: tuple) -> None:
         # Stepping out of a scope we drilled into from the Trends overlay returns to
@@ -8818,6 +9195,7 @@ class App:
         if self.browse_mode != "time":  # leaving Projects/Machines -- remember its spot
             self._remember_mode_position()
         self.view = "browse"  # the overlay may sit over a zoom; land back in browse first
+        self.home = False  # a jump from (or over) Home lands in the scope itself
         self.browse_mode = "time"
         self.focus = "days"
         self.year_index = yi
@@ -9309,6 +9687,8 @@ class App:
             elif act == "close":
                 self.toast_history = False
             return True
+        if self.overlay_top == "home":
+            return self._home_key(key, stdscr)
         if self.overlay_top == "prices":
             if self.sort_menu:  # the `s` picker floats over the price table
                 return self.handle_sort_menu_key(key)
@@ -9453,6 +9833,9 @@ class App:
             return True
         if act == "trends":
             self.open_trends()
+            return True
+        if act == "home":
+            self.open_home()
             return True
         if act == "prices":
             self.open_prices()
@@ -10262,6 +10645,8 @@ class App:
             return True
         if self.overlay_top == "trends":
             return self._mouse_trends(my, mx, up, down, click, double)
+        if self.overlay_top == "home":
+            return self._mouse_home(my, mx, up, down, click, double)
         if up or down:
             self._wheel(my, mx, -3 if up else 3)
             return True
