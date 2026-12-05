@@ -162,3 +162,16 @@ def test_the_auth_file_plan_is_read_only_while_still_allowed():
             allowed=lambda: not fetched,
         )
         assert error is None and os.listdir(root) == []
+
+
+def test_a_window_of_another_length_is_skipped_not_called_five_hours():
+    monthly = {"used_percent": 6, "limit_window_seconds": 2628000, "reset_at": 1790000000}
+    five = {"used_percent": 30, "limit_window_seconds": 18000, "reset_at": 1780000000}
+    only = codex_usage.readings({"rate_limit": {"primary_window": monthly}})
+    assert only == {}
+    both = codex_usage.readings(
+        {"rate_limit": {"primary_window": monthly, "secondary_window": five}}
+    )
+    assert both == {"5h": [30.0, 1780000000.0]}  # the real 5h window is not crowded out
+    bare = codex_usage.readings({"rate_limit": {"primary_window": {"used_percent": 1}}})
+    assert bare == {"5h": [1.0, None]}  # no length given: the slot still names it

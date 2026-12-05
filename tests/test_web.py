@@ -5517,3 +5517,19 @@ def test_web_home_pointer_uses_screen_order_and_w_reaches_whats_new():
     # Hover and click index HOME.cells (sorted to screen order), never the build list.
     assert "HOME.index = cells.indexOf(entry)" not in js
     assert js.count("(HOME.cells || []).indexOf(entry)") == 2
+
+
+def test_web_only_the_chart_row_walks_days_with_h_and_l():
+    js = _js_source()
+    home_key = re.search(r"^function homeKey\(e\) \{.*?^\}", js, re.M | re.S)[0]
+    assert "cur.kind === 'chartday'" in home_key and "cur.kind === 'day'" not in home_key
+    assert "cell(P.days, 'chartday', dayIso" in js  # outliers keep kind 'day'
+
+
+def test_web_enter_on_the_chart_row_opens_its_day_and_zoom_keeps_the_panel():
+    js = _js_source()
+    go = re.search(r"^function homeGo\(cell\) \{.*?^\}", js, re.M | re.S)
+    body = go[0] if go else js
+    assert "cell.kind === 'day' || cell.kind === 'chartday'" in body
+    zoom = re.search(r"^function homeZoom\(widget\) \{.*?^\}", js, re.M | re.S)[0]
+    assert "c.panel === cur.panel" in zoom  # the same session's cell in its own panel

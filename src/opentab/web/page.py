@@ -4573,7 +4573,7 @@ function closeHome() { HOME.open = false; renderHome(); }
 function homeGo(cell) {
   if (cell.kind === 'explorer') { closeHome(); HOME.retHash = null; go('', ''); }
   else if (cell.kind === 'session') { closeHome(); go('s', cell.key); HOME.retHash = '#/s/' + encodeURIComponent(cell.key); }
-  else if (cell.kind === 'day') { closeHome(); go('d', cell.key); HOME.retHash = '#/d/' + encodeURIComponent(cell.key); }
+  else if (cell.kind === 'day' || cell.kind === 'chartday') { closeHome(); go('d', cell.key); HOME.retHash = '#/d/' + encodeURIComponent(cell.key); }
   else if (cell.kind === 'machine') {
     closeHome(); BROWSE = 'machines'; FOCUS = 'machines';
     HOME.retHash = '#/M/' + encodeURIComponent(cell.key);
@@ -4748,7 +4748,7 @@ function renderHome() {
   }
   const dayIso = addDays(d.today_, HOME.day - 29), dayVal = d.spark[HOME.day];
   const chartRows = [bars, h('div', { class: 'hm-axis' }, h('span', null, addDays(d.today_, -29).slice(5)), h('span', null, 'today')),
-    cell(P.days, 'day', dayIso, 'Enter opens ' + dayIso + ' in the explorer · h/l walk the days',
+    cell(P.days, 'chartday', dayIso, 'Enter opens ' + dayIso + ' in the explorer · h/l walk the days',
       h('span', { class: 'hm-sel' }, homeWeekday(dayIso) + ' ' + dayIso.slice(5)), h('span', { class: 'hm-num' }, cash(dayVal)),
       h('span', { class: 'hm-dim' }, d.usualDay ? homeVersus(dayVal, d.usualDay) : '')),
     cell(P.days, 'trends', 'Weekly', 'Enter opens Trends · Weekly', h('span', null, 'week'), h('span', { class: 'hm-num' }, cash(d.week)), h('span', { class: 'hm-dim' }, homeVersus(d.week, d.usualWeek))),
@@ -4845,7 +4845,9 @@ function homeZoom(widget) {
   HOME.zoom = widget;
   renderHome();
   const cells = HOME.cells || [];
-  let i = cur ? cells.findIndex(c => c.kind === cur.kind && c.key === cur.key) : -1;
+  // One session can be a NOW row, a TODAY lane and an alert: the same panel first.
+  let i = cur ? cells.findIndex(c => c.kind === cur.kind && c.key === cur.key && c.panel === cur.panel) : -1;
+  if (i < 0 && cur) i = cells.findIndex(c => c.kind === cur.kind && c.key === cur.key);
   if (i < 0) i = Math.max(0, cells.findIndex(c => c.panel === HOME.shown.indexOf(widget || was) + 1));
   HOME.index = i; paintHomeCursor();
 }
@@ -4863,7 +4865,8 @@ function homeKey(e) {
   else if (e.key === 'k' || e.key === 'ArrowUp') { HOME.index--; paintHomeCursor(); }
   else if (e.key === 'h' || e.key === 'ArrowLeft' || e.key === 'l' || e.key === 'ArrowRight') {
     const step = (e.key === 'h' || e.key === 'ArrowLeft') ? -1 : 1;
-    if (cur && cur.kind === 'day' && HOME.day + step >= 0 && HOME.day + step <= 29) { HOME.day += step; renderHome(); }
+    // Only the chart's own row walks its days (TUI: chartday); a day outlier hops.
+    if (cur && cur.kind === 'chartday' && HOME.day + step >= 0 && HOME.day + step <= 29) { HOME.day += step; renderHome(); }
     else homeHop(step > 0);
   } else if (/^[1-9]$/.test(e.key)) {
     const i = cells.findIndex(c => c.panel === +e.key);
