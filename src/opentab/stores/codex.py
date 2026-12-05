@@ -87,7 +87,7 @@ def latest_codex_rate_limits(sessions_dir: str) -> dict | None:
             limits = payload.get("rate_limits") if isinstance(payload, dict) else None
             report = _rate_limit_report(limits)
             if report is not None:
-                report["observed_at"] = str(record.get("timestamp") or "")
+                report["plans"][0]["observed_at"] = str(record.get("timestamp") or "")
                 return report
     return None
 

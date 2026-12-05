@@ -15,8 +15,9 @@ OpenTab opens on **Home**, a cockpit over a dashboard, in six numbered panels:
   context fill and roughly how many turns until the window is full; then today's
   spend against a usual day, the burn per worked hour and today's cache hit rate.
 - **[2] Plans**: subscription meters, shown only when there is plan data. ChatGPT's
-  5-hour and weekly percent come from the latest Codex session; Claude Code records
-  none.
+  5-hour and weekly percent come from the latest Codex session. Claude Code records
+  none itself, so a Claude meter appears only when OpenTab already stored a Claude
+  reading in its own state files (`limits/claude-api.jsonl` or `claude-tap.jsonl`).
 - **[3] Last 30 days**: a bar chart with a dashed usual-day line and a day cursor,
   then the week, month and this month's pace against your usual.
 - **[4] Models** and **[5] Projects**: the spend split for the active range.

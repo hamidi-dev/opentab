@@ -966,15 +966,24 @@ class App:
             return cached[1]
         if self.store.demo:
             report = home_views.demo_plans_report(time.time())
-        elif not codex_dir:
-            report = None
         else:
+            # ChatGPT from the newest Codex rollout; Claude from a reading OpenTab
+            # already stored (tap or opt-in usage endpoint). Both read-only and local.
+            from opentab.persistence.plan_readings import latest_claude_reading
             from opentab.stores.codex import latest_codex_rate_limits
 
-            try:
-                report = latest_codex_rate_limits(codex_dir)
-            except Exception:  # noqa: BLE001 -- a meter must never break Home
-                report = None
+            plans = []
+            for read in (
+                lambda: (latest_codex_rate_limits(codex_dir) or {}).get("plans", [])
+                if codex_dir
+                else [],
+                lambda: [entry] if (entry := latest_claude_reading()) else [],
+            ):
+                try:
+                    plans.extend(read())
+                except Exception:  # noqa: BLE001 -- a meter must never break Home
+                    continue
+            report = {"plans": plans} if plans else None
         self._home_plans_cache = (key, report)
         return report
 
@@ -1125,7 +1134,7 @@ class App:
             elif callable(getattr(self, "open_plans", None)):
                 self.open_plans()  # the fuller Plans overlay, where this build has it
             else:
-                self.notify("the plan's own 5-hour and weekly meters, as Codex last logged them")
+                self.notify(home_views.plan_source_note(item.key))
         else:
             tab, kind = {"model": ("Models", "model"), "project": ("Projects", "project")}[
                 item.kind

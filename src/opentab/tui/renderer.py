@@ -7002,6 +7002,7 @@ class Renderer:
             self.write(stdscr, hint_y, 1, "› " + shorten(sel.hint, width - 4), curses.color_pair(4))
         frame_chars = set("┏┓┗┛━┃+|")
         frame = curses.color_pair(4)
+        active_frame = curses.color_pair(6) | curses.A_BOLD
         for i, line in enumerate(lines[scroll : scroll + h]):
             ly = y + i
             index = scroll + i
@@ -7018,10 +7019,30 @@ class Renderer:
                     self._add_rows_region(
                         "homerow", ly, item.column, item.column + item.length - 1, k, 1
                     )
+            # The selected cell's panel wears the active border, like every focused box.
+            for box in layout.boxes:
+                if sel is None or box.panel != sel.panel or not box.top <= index <= box.bottom:
+                    continue
+                if index in (box.top, box.bottom):
+                    edge = line[box.left : box.right + 1]
+                    self.write(stdscr, ly, box.left, edge, active_frame)
+                else:
+                    self.write(stdscr, ly, box.left, line[box.left], active_frame)
+                    self.write(stdscr, ly, box.right, line[box.right], active_frame)
             for span in layout.spans:
                 if span.line == index:
                     text = line[span.column : span.column + span.length]
-                    self.write(stdscr, ly, span.column, text, roles.get(span.role, 0))
+                    role = span.role
+                    attr = roles.get(role, 0)
+                    if role == "title" and any(
+                        sel is not None
+                        and b.panel == sel.panel
+                        and b.top == index
+                        and b.left <= span.column <= b.right
+                        for b in layout.boxes
+                    ):
+                        attr = active_frame  # the active title matches its border
+                    self.write(stdscr, ly, span.column, text, attr)
             if sel is not None and sel.line == index:
                 text = line[sel.column : sel.column + sel.length]
                 attr = curses.color_pair(6) | curses.A_BOLD | curses.A_REVERSE

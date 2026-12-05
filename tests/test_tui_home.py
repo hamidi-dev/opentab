@@ -347,6 +347,24 @@ def _demo_plans():
     return home_views.plan_gauges(home_views.demo_plans_report(NOW.timestamp()), NOW.timestamp())
 
 
+def test_plan_labels_name_the_vendor_and_the_tier():
+    now = NOW.timestamp()
+    report = {
+        "plans": [
+            {"vendor": "ChatGPT", "tier": "plus", "limits": [{"limit": "5h", "used_pct": 8}]},
+            {
+                "vendor": "Claude",
+                "tier": "claude_pro",
+                "observed_at": now - 600,
+                "limits": [{"limit": "7d", "used_pct": 43, "resets_at": now + 3 * 86400}],
+            },
+        ]
+    }
+    chatgpt, claude = home_views.plan_gauges(report, now)
+    assert (chatgpt.label, claude.label) == ("ChatGPT Plus", "Claude Pro")
+    assert claude.observed == "10m ago" and claude.week == 43 and claude.week_reset == "3d"
+
+
 def test_plans_get_their_own_panel_beside_now():
     layout = home_views.home_layout(_cockpit(plans=_demo_plans()), 140)
     text = "\n".join(layout.lines)
@@ -416,3 +434,44 @@ def test_home_switches_to_estimates_only_when_nothing_is_recorded():
         assert report is demo.home_plans_report()  # cached: the cockpit memo stays warm
     finally:
         demo.store.demo = False
+
+
+def test_layout_reports_each_panel_box_for_the_active_border():
+    layout = home_views.home_layout(_cockpit(plans=_demo_plans()), 140)
+    boxes = {box.panel: box for box in layout.boxes}
+    assert set(boxes) == {1, 2, 3, 4, 5, 6}
+    now, plans = boxes[1], boxes[2]
+    assert now.top == plans.top and now.right + 1 == plans.left  # side by side
+    for box in boxes.values():
+        assert layout.lines[box.top][box.left] == "┏" and layout.lines[box.bottom][box.right] == "┛"
+
+
+def test_plan_notes_name_their_own_source_and_fresh_reads_say_just_now():
+    now = NOW.timestamp()
+    report = {
+        "plans": [
+            {
+                "vendor": "Claude",
+                "tier": "claude_pro",
+                "observed_at": now - 5,
+                "limits": [{"limit": "5h", "used_pct": 35}],
+            },
+        ]
+    }
+    (claude,) = home_views.plan_gauges(report, now)
+    assert claude.observed == "just now"
+    layout = home_views.home_layout(_cockpit(plans=(claude,)), 140)
+    cell = next(item for item in layout.items if item.panel == 2)
+    assert cell.key == "plan:Claude"
+    assert "Codex" not in home_views.plan_source_note(cell.key)
+    assert "Codex" in home_views.plan_source_note("plan:ChatGPT")
+    assert "Claude Pro · read just now" in "\n".join(layout.lines)
+
+
+def test_today_line_fits_a_narrow_now_tile():
+    layout = home_views.home_layout(_cockpit(plans=_demo_plans(), burn=24.02, cache_hit=0.99), 110)
+    line = next(line for line in layout.lines if "today" in line and "usual" in line)
+    now_box = next(box for box in layout.boxes if box.panel == 1)
+    inside = line[now_box.left : now_box.right + 1]
+    assert "cache" in inside or "/h" in inside  # shortened, not cut mid-word
+    assert inside.rstrip().endswith("┃")
