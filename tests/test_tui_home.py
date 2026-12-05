@@ -632,3 +632,38 @@ def test_home_opens_on_today_and_enter_lands_in_the_explorer():
     assert app.home_index == 0 and app.home_selected().kind == "explorer"
     app.handle_key(None, 10)
     assert not app.home and app.view == "browse"  # the old main view, not a drill
+
+
+def test_today_lands_on_the_time_explorer_whatever_home_was_opened_over():
+    app = _home_app()
+    _draw(app)
+    app.home_index = next(i for i, it in enumerate(app.home_layout(128, 36).items) if it.kind == "session")
+    app.handle_key(None, 10)
+    assert app.view == "session" and not app.home
+    app.handle_key(None, ord("."))  # Home over the open session
+    assert app.home
+    app.home_index = 0
+    app.handle_key(None, 10)
+    assert (app.home, app.view, app.browse_mode) == (False, "browse", "time")
+    app.set_browse_mode("projects")
+    app.open_home()
+    app.home_index = 0
+    app.handle_key(None, 10)
+    assert (app.home, app.view, app.browse_mode) == (False, "browse", "time")
+    assert app.panel_days[app.day_index].day == date.today().isoformat()
+
+
+def test_esc_climbs_from_the_explorer_to_home_and_stops_there():
+    app = _home_app()
+    _draw(app)
+    app.handle_key(None, 27)  # Esc on Home: the top, nothing above it
+    assert app.home
+    app.handle_key(None, 10)  # Enter on today: down to the explorer
+    assert not app.home and app.view == "browse"
+    assert ot.keymap.BY_ID["esc"].text(app) == "up to Home"
+    app.handle_key(None, 27)
+    assert app.home
+    app.home = False
+    app.home_on_start = False  # starting in the explorer makes it the top
+    app.handle_key(None, 27)
+    assert not app.home and app.view == "browse"

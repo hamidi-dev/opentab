@@ -1232,7 +1232,7 @@ KEYS: tuple[Key, ...] = (
         id="home-close",
         ctx="home",
         actions=("close*",),
-        summary="the full explorer",
+        summary="the full explorer (Enter on today goes there too)",
         section="here",
         when=in_home,
         chip="explorer",
@@ -1450,7 +1450,9 @@ KEYS: tuple[Key, ...] = (
         id="esc",
         ctx="main",
         actions=("back", "cycle_panel_back"),
-        summary=lambda app: "back to this execution's turns"
+        summary=lambda app: "up to Home"
+        if app.view == "browse"
+        else "back to this execution's turns"
         if _on_trace(app) and app.active_subagent_turns
         else "back to this prompt's turns"
         if _on_trace(app)
@@ -1476,8 +1478,11 @@ KEYS: tuple[Key, ...] = (
         )
         else "step back out — session → zoom → browse",
         section="nav",
-        when=lambda app: in_main(app) and app.view != "browse",
-        chip=lambda app: "executions"
+        # In the explorer's top level Esc climbs to Home, unless startup skips Home.
+        when=lambda app: in_main(app) and (app.view != "browse" or app.home_on_start),
+        chip=lambda app: "Home"
+        if app.view == "browse"
+        else "executions"
         if app.active_subagent_turns and not _on_trace(app)
         else "back",
         chip_actions=("back",),

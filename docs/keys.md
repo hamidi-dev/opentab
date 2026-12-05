@@ -42,14 +42,16 @@ thanks), then reads them when Home opens, every 5 minutes while Home is open, an
 `j`/`k` move between cells, `1`-`6` or `Tab` / `Shift-Tab` jump between panels, and
 `h`/`l` walk the chart's days or cross to the other tile column. The line under the
 tiles says what `Enter` opens; `Esc` from there comes back to Home. `L` resumes a
-session. `Esc` on Home goes on to the explorer below; `.` or `Home` brings Home back,
-and `!` chooses whether OpenTab starts on Home or in the explorer.
+session. Home is the top level: `Enter` on the today line (or `.`) goes to the
+explorer, and `Esc` from the explorer's top level climbs back to Home. `!` chooses
+whether OpenTab starts on Home or in the explorer; starting in the explorer also
+makes it the top, so `Esc` there stays put and `.` or `Home` opens Home.
 
-The explorer has three levels. `Enter` drills in, `Esc` steps back out.
+Below Home the explorer has three levels. `Enter` drills in, `Esc` steps back out.
 
 ```text
-browse ──Enter──▶ zoom ──Enter──▶ session
-       ◀──Esc───      ◀──Esc───
+Home ──Enter──▶ browse ──Enter──▶ zoom ──Enter──▶ session
+     ◀──Esc───        ◀──Esc───      ◀──Esc───
 ```
 
 - **Browse**: a sidebar on the left (Years, Months, Days, or Projects, Harnesses,
@@ -79,7 +81,7 @@ What each session tab shows: [Reading a session](sessions.md). Changes:
 | `j` / `k`, `↑` / `↓` | Move in a list, or scroll the detail pane |
 | `h` / `l`, `←` / `→` | Previous / next detail tab |
 | `Enter` | Drill into the selection |
-| `Esc`, `Backspace` | Step back out |
+| `Esc`, `Backspace` | Step back out, up to Home |
 | `Tab` / `Shift-Tab` | Cycle the sidebar panels (Years → Months → Days) |
 | `1` `2` `3` / `0` | Jump to a sidebar panel / the detail pane, from anywhere |
 | `+` | Focus the detail pane; maximize / restore it |

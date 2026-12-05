@@ -1398,6 +1398,13 @@ function nowDate() {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(META.generated || '');
   return m ? new Date(+m[1], +m[2] - 1, +m[3], 12) : new Date();
 }
+// Home reads a static file as of the moment it was exported, to the second, so its
+// today, chart and running sessions agree with the explorer's snapshot day.
+function homeNow() {
+  if (META.serve) return new Date();
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(META.generated || '');
+  return m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : nowDate();
+}
 function isoToday() { const d = nowDate(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
 function isoDaysAgo(n) { const d = nowDate(); d.setDate(d.getDate() - n); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
 function isoMonthsAgo(n) { const d = nowDate(); d.setMonth(d.getMonth() - n, 1); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-01'; }
@@ -4506,7 +4513,7 @@ function homeMeter(frac, cls) {
 function openHome() { HOME.open = true; HOME.retHash = null; renderHome(); }
 function closeHome() { HOME.open = false; renderHome(); }
 function homeGo(cell) {
-  if (cell.kind === 'explorer') { closeHome(); HOME.retHash = null; }
+  if (cell.kind === 'explorer') { closeHome(); HOME.retHash = null; go('', ''); }
   else if (cell.kind === 'session') { closeHome(); go('s', cell.key); HOME.retHash = '#/s/' + encodeURIComponent(cell.key); }
   else if (cell.kind === 'day') { closeHome(); go('d', cell.key); HOME.retHash = '#/d/' + encodeURIComponent(cell.key); }
   else if (cell.kind === 'trends') { openTrends(); TRENDS.tab = cell.key; renderTrends(); }
@@ -4526,7 +4533,7 @@ function renderHome() {
   const host = document.getElementById('home');
   if (!HOME.open) { host.hidden = true; host.textContent = ''; return; }
   host.hidden = false; host.textContent = '';
-  const now = new Date(), d = homeDigest(W, now), cash = d.cash, costOf = d.est ? (w => w.api) : cost;
+  const now = homeNow(), d = homeDigest(W, now), cash = d.cash, costOf = d.est ? (w => w.api) : cost;
   const cells = [];
   const cell = (panel, kind, key, hint, ...kids) => {
     const i = cells.length;
@@ -4652,7 +4659,7 @@ function homeHop(right) {
 }
 function homeKey(e) {
   const cells = HOME.cells || [], cur = cells[HOME.index];
-  if (e.key === 'Escape' || e.key === '.') closeHome();
+  if (e.key === '.') closeHome();  // Home is the top: Esc stays, Enter on today goes down
   else if (e.key === 'j' || e.key === 'ArrowDown') { HOME.index++; paintHomeCursor(); }
   else if (e.key === 'k' || e.key === 'ArrowUp') { HOME.index--; paintHomeCursor(); }
   else if (e.key === 'h' || e.key === 'ArrowLeft' || e.key === 'l' || e.key === 'ArrowRight') {
@@ -5051,9 +5058,7 @@ document.addEventListener('keydown', e => {
     e.preventDefault(); return;
   }
   if (e.key === 'W') { openWhatsNew(document.activeElement); e.preventDefault(); return; }
-  if (e.key === '.' || (e.key === 'Escape' && HOME.retHash && location.hash === HOME.retHash)) {
-    openHome(); e.preventDefault(); return;  // Esc out of what a Home cell opened returns to Home
-  }
+  if (e.key === '.') { openHome(); e.preventDefault(); return; }
   const sc = curScope();
   const tabs = tabsFor(sc);
   if (e.key === 'T') {
@@ -5096,6 +5101,8 @@ document.addEventListener('keydown', e => {
     // Escape leaves a visible prompt drill before popping the route scope.
     if (TURN_DRILL != null && TAB === 'Turns') { TURN_DRILL = null; render(false); e.preventDefault(); return; }
     if (MSUB) { clearMsub(); e.preventDefault(); return; }
+    // Esc out of what a Home cell opened returns to Home, once its drills are closed.
+    if (HOME.retHash && location.hash === HOME.retHash) { openHome(); e.preventDefault(); return; }
     const multiYear = distinctYears(W).length > 1;
     // A session opened out of a drill steps back INTO it, not to the session's day.
     if (sc.kind === 's' && RETURN && location.hash === RETURN.to) location.hash = RETURN.from;
@@ -5105,6 +5112,7 @@ document.addEventListener('keydown', e => {
     else if (sc.kind === 'h') go('h', '');
     else if (sc.kind === 'H') go('', '');
     else if (sc.kind === 'y' || sc.kind === 'p' || sc.kind === 'M') go('', '');
+    else if (!sc.kind || sc.kind === 'all') openHome();  // the top level: one step up is Home
   } else if (e.key === '$' && !META.demo) {
     setCostMode(MODE === 'api' ? 'real' : 'api');
   } else if (e.key === '#') {
