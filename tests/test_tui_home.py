@@ -322,6 +322,16 @@ def test_plan_gauges_read_the_limits_report_as_of_now():
     assert home_views.plan_gauges(None, now) == ()
 
 
+def test_a_narrow_now_keeps_context_and_activity_over_the_model_name():
+    run = _session("run", "2026-06-20 14:59:30", 12.0, "refactor the parser")
+    live = home_views.LiveSession(run, 0.91, model="anthropic/opus", turns=42, turns_left=3)
+    for width in (*range(80, 141), 220):  # every width the two-column layout takes
+        layout = home_views.home_layout(_cockpit(live=(live,), plans=_demo_plans()), width)
+        row = next(line for line in layout.lines if "●" in line)
+        assert "91%" in row and "~3t" in row and "working" in row, (width, row)
+        assert ("opus" in row) == (width >= 220), (width, row)  # the first thing to go
+
+
 def test_cockpit_alerts_cover_context_plans_cache_pace_and_retention():
     live = home_views.LiveSession(
         _session("run", "2026-06-20 14:55:00", 4.0, "fix"), 0.9, turns_left=3
@@ -396,6 +406,12 @@ def test_reset_countdowns_read_to_the_minute():
     }
     for epoch, want in cases.items():
         assert home_views._countdown(epoch, now) == want, (epoch, want)
+    report = {
+        "plans": [
+            {"tier": "plus", "limits": [{"limit": "5h", "used_pct": 9, "resets_at": now + 8040}]}
+        ]
+    }
+    assert home_views.plan_gauges(report, now)[0].short_reset == "2h14m"  # what the meter shows
 
 
 def test_plan_labels_name_the_vendor_and_the_tier():

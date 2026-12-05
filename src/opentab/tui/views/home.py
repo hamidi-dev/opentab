@@ -886,25 +886,39 @@ def _layout(
             s = live.session
             model = shorten(live.model.rsplit("/", 1)[-1], 16) if live.model else ""
             turns = f"{live.turns} turns" if live.turns else ""
-            if live.context is None:
-                ctx = f"ctx {'·' * cells}    —"
-            else:
-                ctx = f"ctx {meter(live.context, cells)} {live.context:>4.0%} {live.trend or ' '}"
-            eta = (
-                "full now"
-                if live.turns_left == 0
-                else f"full ~{live.turns_left}t"
-                if live.turns_left is not None
-                else ""
-            )
+            left = live.turns_left
             state = activity(s, c.now)
-            tail = f"{pad(model, 16)} {turns:>9} {cash(s.cost):>10}  {ctx} {eta:>10} {state:>9}"
-            title_w = max(10, now.inner - display_width(tail) - 6)
+            # Widest row that still leaves the title room; context and working/idle
+            # outlast the model name, then the long words, then the meter itself.
+            pct = "  —" if live.context is None else f"{live.context:>4.0%}"
+            for level in (0, 1, 2):
+                ctx_cells = (cells, max(4, min(cells, 6)), 0)[level]
+                if live.context is None:
+                    ctx = f"ctx {'·' * ctx_cells}    —"
+                else:
+                    ctx = f"ctx {meter(live.context, ctx_cells)} {pct} {live.trend or ' '}"
+                if level == 0:
+                    eta = "full now" if left == 0 else f"full ~{left}t" if left is not None else ""
+                    tail = f"{pad(model, 16)} {turns:>9} {cash(s.cost):>10}  {ctx} {eta:>10} {state:>9}"
+                    room = 16
+                else:
+                    eta = "full" if left == 0 else f"~{left}t" if left is not None else ""
+                    n = f"{live.turns}t" if live.turns else ""
+                    if level == 1:
+                        tail = f"{n:>5} {cash(s.cost):>9} {ctx} {eta:>5} {state:>9}"
+                    else:
+                        ctx = f"ctx{pct}"
+                        tail = f"{cash(s.cost):>8} {ctx} {eta:>4} {state:>8}"
+                    room = 16 if level == 1 else 6
+                if now.inner - display_width(tail) - 6 >= room:
+                    break
+            title_w = max(6, now.inner - display_width(tail) - 6)
             where = f" · {s.project}" if s.project else ""
             label = shorten(s.title, max(4, title_w - len(where))) + where
             prefix = f"● {pad(s.harness, 3) if s.harness else ''}{pad(shorten(label, title_w), title_w)} "
             text = prefix + tail
-            ctx_at = display_width(prefix) + 16 + 1 + 9 + 1 + 10 + 2 + 4
+            ctx_at = display_width(prefix) + display_width(tail[: tail.index("ctx")]) + 3
+            ctx_at += 1 if ctx_cells else 0  # past "ctx " to the meter, or onto the percent
             hot = (live.context or 0) >= CONTEXT_ALERT
             state_at = display_width(text) - len(state)
             hint = f"{open_key} opens the session · {s.title}"
@@ -915,7 +929,7 @@ def _layout(
                 ("session", s.id, hint),
                 spans=[
                     (0, 1, "bar" if state == "working" else "dim"),
-                    (ctx_at, cells, "alert" if hot else "bar"),
+                    (ctx_at, ctx_cells or len(pct), "alert" if hot else "bar"),
                     (state_at, len(state), "sel" if state == "working" else "dim"),
                 ],
             )
