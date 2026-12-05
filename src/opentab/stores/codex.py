@@ -48,6 +48,76 @@ def codex_archive_dirs(sessions_dir: str) -> list[str]:
     return [archived]
 
 
+RATE_LIMIT_TAIL_BYTES = 256 * 1024
+RATE_LIMIT_FILES = 8
+_RATE_LIMIT_NAMES = {300: "5h", 10080: "7d"}
+
+
+def latest_codex_rate_limits(sessions_dir: str) -> dict | None:
+    """The newest ChatGPT plan reading Codex logged, as a plans-shaped report.
+
+    Codex writes ``token_count.rate_limits`` (5-hour and weekly percent, reset epoch,
+    plan type) on every turn. Only the tails of the most recently modified rollouts are
+    read, and only that numeric object leaves this function. ``None`` when no rollout
+    carries one.
+    """
+    root = os.path.abspath(os.path.expanduser(sessions_dir or ""))
+    if not os.path.isdir(root):
+        return None
+    files = sorted(
+        glob.glob(os.path.join(root, "*", "*", "*", "rollout-*.jsonl")),
+        key=lambda path: os.path.getmtime(path) if os.path.exists(path) else 0.0,
+        reverse=True,
+    )[:RATE_LIMIT_FILES]
+    for path in files:
+        try:
+            with open(path, "rb") as fh:
+                fh.seek(max(0, os.path.getsize(path) - RATE_LIMIT_TAIL_BYTES))
+                tail = fh.read().decode("utf-8", errors="replace")
+        except OSError:
+            continue
+        for line in reversed(tail.splitlines()):
+            if '"rate_limits"' not in line:
+                continue
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue  # the tail's first line can be cut mid-record
+            payload = record.get("payload") if isinstance(record, dict) else None
+            limits = payload.get("rate_limits") if isinstance(payload, dict) else None
+            report = _rate_limit_report(limits)
+            if report is not None:
+                report["observed_at"] = str(record.get("timestamp") or "")
+                return report
+    return None
+
+
+def _rate_limit_report(limits) -> dict | None:
+    if not isinstance(limits, dict):
+        return None
+    out = []
+    for key in ("primary", "secondary"):
+        meter = limits.get(key)
+        if not isinstance(meter, dict):
+            continue
+        name = _RATE_LIMIT_NAMES.get(meter.get("window_minutes"))
+        pct = meter.get("used_percent")
+        if name is None or isinstance(pct, bool) or not isinstance(pct, (int, float)):
+            continue
+        reset = meter.get("resets_at")
+        out.append(
+            {
+                "limit": name,
+                "used_pct": float(pct),
+                "resets_at": reset if isinstance(reset, (int, float)) else None,
+            }
+        )
+    if not out:
+        return None
+    tier = str(limits.get("plan_type") or "").strip().lower()
+    return {"plans": [{"vendor": "ChatGPT", "tier": tier, "limits": out}]}
+
+
 class CodexStore:
     """Read Codex CLI rollout transcripts.
 

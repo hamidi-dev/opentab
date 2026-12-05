@@ -116,7 +116,10 @@ and tile grid with selectable `HomeItem` cells and colour spans, growing the cha
 and lists into spare height; the renderer paints them and keeps the drawn size, so
 key ordinals match the screen. The footer is limited to `keymap.HOME_FOOTER`. Plan meters read
 `App.visible_plans_report()` when that Plans feature is present, through
-`views.home.plan_gauges`, which takes the `opentab limits` report shape. The web
+`views.home.plan_gauges`, which takes the `opentab limits` report shape. Without it,
+`stores.codex.latest_codex_rate_limits` supplies the newest ChatGPT meters from the
+tails of the most recent Codex rollouts (numbers only, re-read every 30 seconds);
+demo shows `views.home.demo_plans_report` instead. The web
 report mirrors the cost-mode digest in JavaScript (`homeDigest`); a node test holds
 the two to the same figures.
 Opening a day or session arms `_home_return`; stepping back out to browse reopens

@@ -921,9 +921,30 @@ class App:
         return [("Claude Code", days, expiring)]
 
     def home_plans_report(self) -> dict | None:
-        # Subscription plans come from the Plans feature when this build has it.
+        # A fuller Plans feature wins when present; otherwise Home reads the latest
+        # ChatGPT meters Codex logged. Demo shows an invented plan, never yours.
         reader = getattr(self, "visible_plans_report", None)
-        return reader() if callable(reader) else None
+        if callable(reader):
+            return reader()
+        codex_dir = "" if self.store.demo else getattr(self.args, "codex_dir", "") or ""
+        # Re-read at most every 30 seconds; the same object keeps the cockpit memo warm.
+        key = (self.store.demo, codex_dir, int(time.time() // 30))
+        cached = getattr(self, "_home_plans_cache", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        if self.store.demo:
+            report = home_views.demo_plans_report(time.time())
+        elif not codex_dir:
+            report = None
+        else:
+            from opentab.stores.codex import latest_codex_rate_limits
+
+            try:
+                report = latest_codex_rate_limits(codex_dir)
+            except Exception:  # noqa: BLE001 -- a meter must never break Home
+                report = None
+        self._home_plans_cache = (key, report)
+        return report
 
     def home_cockpit(self) -> home_views.Cockpit:
         """Rollup inputs for the Home cockpit, memoized per data/price/minute state."""
