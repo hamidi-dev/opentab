@@ -10,6 +10,9 @@ repo="$(cd "$site/.." && pwd)"
 showcase="$repo/dev/fixtures/showcase/showcase.sh"
 fixture_home="$repo/dev/fixtures/showcase/home"
 export SHOWCASE_HOSTNAME=workstation
+# Export as of the end of the synthetic year (site/try/py/otclock.py), so Home's today,
+# last 30 days and Now show it, as /try/ does in the browser.
+export SHOWCASE_PIN=1
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 
 # The report shows the whole fixture year, and every session opens into Turns/Tools/Context.

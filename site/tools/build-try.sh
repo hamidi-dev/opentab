@@ -55,7 +55,10 @@ env -i HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_STATE_HOME="$home/.local
   XDG_DATA_HOME="$home/.local/share" XDG_CACHE_HOME="$home/.cache" TERM=xterm-256color \
   LANG=en_US.UTF-8 PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 \
   python3 "$work/warm.py" "$try/py" "$repo/src" >/dev/null 2>&1
-rm -rf "$home/.local/state" "$home/.config"   # preferences start fresh in every browser
+# Preferences start fresh in every browser; the fixture's stored plan readings stay.
+mv "$home/.local/state/opentab/limits" "$work/limits"
+rm -rf "$home/.local/state" "$home/.config"
+mkdir -p "$home/.local/state/opentab" && mv "$work/limits" "$home/.local/state/opentab/limits"
 # Copilot's cache keys on platform paths and misses in the browser anyway.
 rm -f "$home"/.cache/opentab/cache/copilot-*.json
 find "$home" -name .DS_Store -delete
