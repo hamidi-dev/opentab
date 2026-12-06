@@ -241,9 +241,9 @@ def _catalog_entry(e) -> dict:
         out["u"] = round(e.share, 6)
     if e.status:
         out["s"] = e.status
-    # Thousands of rows: only the rate-shaping facts travel (tiers, reasoning, type).
+    # Thousands of rows: only the rate-shaping facts and the ctx column travel.
     card = _card_payload(e.card)
-    for key, short in (("tiers", "t"), ("reasoning", "rr"), ("type", "y")):
+    for key, short in (("tiers", "t"), ("reasoning", "rr"), ("type", "y"), ("context", "c")):
         if key in card:
             out[short] = card[key]
     return out

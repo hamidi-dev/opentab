@@ -5317,6 +5317,7 @@ function catalogRows() {
       if (c.t) card.tiers = c.t;
       if (c.rr != null) card.reasoning = c.rr;
       if (c.y) card.type = c.y;
+      if (c.c) card.context = c.c;
       return { model: c.m, familyLabel: '', routes: [c.r], spend: 0, share: c.u || 0, price: c.p, eff, approx, status: c.s || '', card };
     });
   }
