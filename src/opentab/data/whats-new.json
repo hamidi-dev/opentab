@@ -1,6 +1,32 @@
 {
   "releases": [
     {
+      "version": "1.37.0",
+      "sections": [
+        {
+          "title": "New",
+          "items": [
+            {"text": "This is a big update: OpenTab now opens on Home, a widget system with today's spend, the sessions running now, the last 30 days and your plan limits. Set it up by pressing e.", "hint": {"text": "Choose Home's widgets, their order and size", "binding": {"context": "home", "action": "widgets"}}},
+            {"text": "See your Claude, ChatGPT, Copilot and SuperGrok plan limits on Home, from what your agents already log or, if you agree, live from each provider."},
+            {"text": "Grok Build sessions show up with their turns, traces and subagents, even while a turn is still running."}
+          ]
+        },
+        {
+          "title": "Improved",
+          "items": [
+            {"text": "The P price table shows each model's context window, and ! sets the tab OpenTab starts on."}
+          ]
+        },
+        {
+          "title": "Fixed",
+          "items": [
+            {"text": "Claude's 1-hour cache writes are billed at their real rate when the log does not split them, and a model without a vendor price card is priced at what most resellers charge."}
+          ]
+        }
+      ],
+      "release_url": "https://github.com/hamidi-dev/opentab/releases/tag/v1.37.0"
+    },
+    {
       "version": "1.36.0",
       "sections": [
         {
