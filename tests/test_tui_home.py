@@ -2054,3 +2054,74 @@ def test_month_grid_steps_in_walks_days_and_weeks_and_opens_a_day():
     assert app.home_selected().key == want.isoformat()
     app.handle_key(None, 10)
     assert not app.home_focus
+
+
+def test_fixed_window_panels_ignore_the_explorer_range_but_ranged_panels_follow_it():
+    today = date.today()
+    rows = [
+        workflow("now", f"{today.isoformat()} 10:00:00", cost=5.0),
+        workflow("old", f"{(today - timedelta(days=20)).isoformat()} 10:00:00", cost=10.0),
+    ]
+    app = app_with(rows)
+    app.args = ot.parse_args(["--no-state"])
+    app.args.codex_dir = ""
+    app.args.grok_dir = ""
+    app._model_by_root = {
+        "now": [_model_row("anthropic/opus", 5.0, 100)],
+        "old": [_model_row("openai/gpt", 10.0, 100)],
+    }
+    app._models_loaded = True
+    app.range_days = 7
+    # MODELS above the chart: widening the range adds a row before the selected day.
+    app.home_widgets = [
+        {"widget": "models", "show": True, "size": "full"},
+        {"widget": "days", "show": True, "size": "full"},
+    ]
+    app.open_home()
+    cockpit = app.home_cockpit()
+    assert sum(cockpit.spark) == 15.0  # LAST 30 DAYS names its own window
+    assert [name for name, _cost in cockpit.models] == ["anthropic/opus"]  # MODELS · last 7d
+    # Opening a day only the fixed windows show widens the explorer to all time.
+    old_day = (today - timedelta(days=20)).isoformat()
+    app.home_index = next(i for i, it in enumerate(app.home_items()) if it.kind == "chartday")
+    app.handle_key(None, 10)  # step into the chart
+    for _ in range(20):
+        app.handle_key(None, ord("h"))
+    assert app.home_selected().key == old_day
+    app.handle_key(None, 10)
+    assert app.range_days is None and not app.home
+    assert "no sessions" not in (app.notice or "")
+    app.handle_key(None, 27)  # back to Home: MODELS gained a row, the cursor did not move
+    assert app.home and (app.home_selected().kind, app.home_selected().key) == ("chartday", old_day)
+
+
+def test_a_live_session_started_before_the_range_opens_from_home():
+    now = datetime.now()
+    start = (now - timedelta(days=20)).strftime("%Y-%m-%d %H:%M:%S")
+    old = workflow("old", start, cost=10.0, ended_at=now.strftime("%Y-%m-%d %H:%M:%S"))
+    app = app_with([old, workflow("new", now.strftime("%Y-%m-%d %H:%M:%S"))])
+    app.args = ot.parse_args(["--no-state"])
+    app.args.codex_dir = ""
+    app.args.grok_dir = ""
+    app.range_days = 7
+    app.open_home()
+    app.home_index = next(
+        i for i, it in enumerate(app.home_items()) if (it.kind, it.key) == ("session", "old")
+    )
+    app.handle_key(None, 10)
+    assert app.range_days is None and not app.home
+    assert "not in the current scope" not in (app.notice or "")
+
+
+def test_harnesses_keep_only_the_ranged_session_when_native_ids_repeat():
+    today = date.today()
+    new = workflow("same", f"{today.isoformat()} 10:00:00", cost=5.0)
+    old = workflow("same", f"{(today - timedelta(days=20)).isoformat()} 10:00:00", cost=10.0)
+    new.source, old.source = "opencode", "claude"
+    app = app_with([new, old])
+    app.args = ot.parse_args(["--no-state"])
+    app.args.codex_dir = ""
+    app.args.grok_dir = ""
+    app.range_days = 7
+    app.open_home()
+    assert dict(app.home_cockpit().harnesses) == {"opencode": 5.0}
