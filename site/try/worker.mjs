@@ -177,6 +177,8 @@ os.environ.update({
     "OPENTAB_BROWSER_DEMO": "1",
 })
 os.chdir(home)
+import otclock
+otclock.pin()  # the synthetic year ends 2026-10-07; start there, before OpenTab imports
 import otboot
 otboot.rebind_unpacked_sources(home + "/.cache/opentab/cache")
 otboot.install_stdlib_fallback(${JSON.stringify(`./stdlib/rest.zip?v=${build.rest}`)})
