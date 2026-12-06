@@ -373,6 +373,13 @@ body.on-home #app,body.on-home #foot{display:none}
 .hm-tile.on h4{color:var(--accent)}
 .hm-cell,.hm-plan{display:flex;align-items:center;gap:12px;padding:3px 6px;border-radius:4px;font-size:13px;white-space:nowrap}
 .hm-cell{cursor:pointer}
+.hm-live-list{display:grid;grid-template-columns:auto minmax(6ch,1fr) repeat(6,auto);column-gap:12px}
+.hm-live-list>.hm-cell{display:grid;grid-template-columns:subgrid;grid-column:1/-1}
+.hm-live-list>.hm-cell>.hm-num,.hm-live-list>.hm-cell>:last-child{text-align:right}
+.hm-live-list{container-type:inline-size}
+/* A narrow NOW keeps title, turns, cost, context and working/idle; the model and the
+   turns-until-full estimate give way (the TUI drops columns at narrow widths too). */
+@container (max-width:640px){.hm-live-opt{display:none}}
 .hm-pulse{color:var(--accent);font-weight:600;animation:hm-pulse 1.6s ease-in-out infinite}  /* e layout, until first used */
 @keyframes hm-pulse{50%{opacity:.35}}
 @media (prefers-reduced-motion:reduce){.hm-pulse{animation:none}}
@@ -4777,19 +4784,23 @@ function renderHome() {
     h('span', { class: 'hm-dim' }, d.burn != null ? 'burn ' + cash(d.burn) + '/worked h' : 'burn —'),
     h('span', { class: 'hm-dim' }, d.cacheHit != null ? 'cache hit ' + Math.round(d.cacheHit * 100) + '%' : 'cache hit —')));
   if (d.live.length) {
+    // One grid for every running row (each a subgrid), so their columns line up as
+    // the TUI's fixed-width columns do.
+    const liveList = h('div', { class: 'hm-live-list' });
+    nowRows.push(liveList);
     for (const w of d.live) {
       const lv = HOME_DATA.live[w.id] || {};
       const ctx = lv.context;
-      nowRows.push(cell(P.now, 'session', w.id, 'Enter opens the session · ' + w.title,
+      liveList.appendChild(cell(P.now, 'session', w.id, 'Enter opens the session · ' + w.title,
         h('span', { class: 'hm-dot' }, '●'), h('span', { class: 'hm-title' }, w.title),
-        h('span', { class: 'hm-dim' }, (lv.model || '').split('/').pop()),
+        h('span', { class: 'hm-dim hm-live-opt' }, (lv.model || '').split('/').pop()),
         h('span', { class: 'hm-dim' }, lv.turns ? lv.turns + ' turns' : ''),
         h('span', { class: 'hm-num' }, cash(costOf(w))),
         h('span', { class: 'hm-ctx' }, 'ctx ', ctx == null ? '—' : [
           (lv.history || []).length ? h('span', { class: 'hm-spark' + (ctx >= 0.8 ? ' hot' : '') }, homeSpark(lv.history, 14))
             : homeMeter(ctx, ctx >= 0.8 ? 'hot' : ''),
           ' ' + Math.round(ctx * 100) + '% ' + (lv.trend || '')]),
-        h('span', { class: 'hm-dim' }, lv.turnsLeft === 0 ? 'full now' : lv.turnsLeft != null ? 'full ~' + lv.turnsLeft + 't' : ''),
+        h('span', { class: 'hm-dim hm-live-opt' }, lv.turnsLeft === 0 ? 'full now' : lv.turnsLeft != null ? 'full ~' + lv.turnsLeft + 't' : ''),
         homeActivity(w, now)));
     }
   } else if (d.last) {

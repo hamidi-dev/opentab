@@ -5786,3 +5786,15 @@ def test_web_now_shows_as_many_running_sessions_as_the_tui():
     assert f"liveLimit: {home_views.LIVE_LIMIT}," in limits
     assert f"liveMinutes: {home_views.LIVE_MINUTES}," in limits
     assert "newest.slice(0, H_LIMITS.liveLimit)" in _js_source()
+
+
+def test_web_now_rows_share_columns_and_drop_optional_ones_when_narrow():
+    # TUI parity: NOW's running rows align in fixed columns; a narrow tile keeps status.
+    js = _js_source()
+    page = ot.render_html(ot.build_payload(app_with([workflow("w1", "2026-05-01 10:00:00")])))
+    render = re.search(r"^function renderHome\(\) \{.*?^\}", js, re.M | re.S)[0]
+    assert "h('div', { class: 'hm-live-list' })" in render
+    assert "liveList.appendChild(cell(P.now, 'session'" in render
+    assert render.count("hm-live-opt") == 2  # the model and the turns-until-full estimate
+    assert ".hm-live-list>.hm-cell{display:grid;grid-template-columns:subgrid" in page
+    assert "@container (max-width:640px){.hm-live-opt{display:none}}" in page
