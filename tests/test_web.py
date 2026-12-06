@@ -1084,6 +1084,7 @@ def test_web_payload_embeds_the_price_reference():
     # The P table's ctx column reads the listed window on catalog rows too.
     grok = next(r for r in prices["catalog"] if r["m"] == "grok-4.7")
     assert grok["c"] == ot.pricing.listed_context_window("grok-4.7")
+    assert "if (c.c) card.context = c.c;" in _js_source()  # and the page reads it back
 
 
 def _js_source():
