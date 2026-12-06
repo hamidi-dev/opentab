@@ -2136,3 +2136,21 @@ def test_the_layout_chip_pulses_until_the_first_e():
     app.handle_key(None, ord("e"))
     app.handle_key(None, 27)
     assert app.home_layout_seen and not pulsing()
+
+
+def test_now_lists_up_to_five_running_sessions():
+    now = datetime.now()
+    rows = [
+        workflow(
+            f"r{i}",
+            (now - timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S"),
+            ended_at=(now - timedelta(minutes=i + 1)).strftime("%Y-%m-%d %H:%M:%S"),
+        )
+        for i in range(6)
+    ]
+    app = app_with(rows)
+    app.args = ot.parse_args(["--no-state"])
+    app.args.codex_dir = ""
+    app.args.grok_dir = ""
+    app.open_home()
+    assert [x.session.id for x in app.home_cockpit().live] == ["r0", "r1", "r2", "r3", "r4"]
