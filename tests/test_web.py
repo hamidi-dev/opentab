@@ -5777,3 +5777,12 @@ def test_web_home_day_outside_the_range_widens_it_first():
         ["go 2026-05-20", "render"],
         "#/d/2026-05-01",
     ]
+
+
+def test_web_now_shows_as_many_running_sessions_as_the_tui():
+    from opentab.tui.views import home as home_views
+
+    limits = re.search(r"const H_LIMITS = (.*?);\n", _js_source(), re.S)[1]
+    assert f"liveLimit: {home_views.LIVE_LIMIT}," in limits
+    assert f"liveMinutes: {home_views.LIVE_MINUTES}," in limits
+    assert "newest.slice(0, H_LIMITS.liveLimit)" in _js_source()

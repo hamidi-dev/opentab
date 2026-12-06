@@ -4428,7 +4428,7 @@ const H_DEFAULT = [['now', '2/3'], ['plans', '1/3'], ['days', '2/3'], ['models',
 const H_SIZES = { full: 12, '2/3': 8, '1/2': 6, '1/3': 4, '1/4': 3 };  // twelfths of a row (views.home.SIZES)
 const H_EXTRA = ['today', 'machines', 'calendar', 'harnesses', 'rhythm'];  // off by default
 const H_FIXED = { calendarWeeks: 53, averageDays: 30, rhythmDays: 84, heatLevels: 4 };
-const H_LIMITS = { laneLimit: 6, laneGap: 1800, laneDormant: 7200, laneMinSpan: 3600, liveMinutes: 20, sessionRatio: 3, sessionMinCost: 1, baselineMin: 0.25, minHistory: 5,
+const H_LIMITS = { laneLimit: 6, laneGap: 1800, laneDormant: 7200, laneMinSpan: 3600, liveMinutes: 20, liveLimit: 5, sessionRatio: 3, sessionMinCost: 1, baselineMin: 0.25, minHistory: 5,
   ratioCap: 20, dayRatio: 2.5, shareJump: 0.25, modelMinCost: 1, paceRatio: 1.3 };
 const isoDay = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 const homeWeekday = iso => H_WEEKDAYS[(new Date(iso + 'T12:00:00').getDay() + 6) % 7];
@@ -4533,7 +4533,7 @@ function homeDigest(ws, now, ranged = ws) {
   const newest = ws.slice().sort((a, b) => (b.last || b.date || '').localeCompare(a.last || a.date || ''));
   const liveCut = new Date(now.getTime() - H_LIMITS.liveMinutes * 60000);
   const liveCutStr = isoDay(liveCut) + ' ' + liveCut.toTimeString().slice(0, 8);
-  const live = newest.slice(0, 3).filter(w => (w.last || w.date || '') >= liveCutStr);
+  const live = newest.slice(0, H_LIMITS.liveLimit).filter(w => (w.last || w.date || '') >= liveCutStr);
   const weekStart = addDays(today, -6), monthStart = addDays(today, -36);
   const recent = ws.filter(w => (w.date || '').slice(0, 10) >= weekStart);
   const earlier = ws.filter(w => { const d = (w.date || '').slice(0, 10); return d >= monthStart && d < weekStart; });
