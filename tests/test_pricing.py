@@ -1,3 +1,4 @@
+import contextlib
 import hashlib
 import json
 import os
@@ -815,6 +816,48 @@ def test_model_context_window_reads_catalog_and_falls_back_by_family():
                 os.environ["XDG_CACHE_HOME"] = old_xdg
 
 
+@contextlib.contextmanager
+def _newest_layer(tree):
+    """A synthetic catalog layer newer than the bundled one: the snapshot changes every
+    release and need not keep the cards a rule was first noticed on."""
+    from unittest.mock import patch
+
+    from opentab.accounting import pricing
+
+    layer = pricing._parse_catalog({"providers": tree, "fetched_at": "9999-12-31T00:00:00Z"})
+    real_layers = pricing._layers
+    pricing.model_tiers.cache_clear()
+    try:
+        with patch.object(pricing, "_layers", lambda: [layer, *real_layers()]):
+            yield
+    finally:
+        pricing.model_tiers.cache_clear()
+
+
+def test_without_a_vendor_card_the_rate_most_resellers_sell_wins():
+    # Anthropic's catalog dropped claude-sonnet-4-5; file order then picked a 10% markup.
+    from opentab.accounting import pricing
+
+    def card(cost):
+        return {"models": {"claude-sonnet-4-5": {"cost": cost}}}
+
+    tree = {
+        "aihubmix": card([3.3, 16.5, 0.33, 4.125]),
+        "azure": card([3, 15, 0.3, 3.75]),
+        "neon": card([3, 15, 0.3, 3.75]),
+    }
+    prices = pricing._parse_catalog({"providers": tree})[0]
+    assert prices["claude-sonnet-4-5"] == (3.0, 15.0, 0.3, 3.75)
+    # A vendor card still wins outright, however few routes agree with it.
+    tree["anthropic"] = card([2, 10, 0.2, 2.5])
+    assert pricing._parse_catalog({"providers": tree})[0]["claude-sonnet-4-5"] == (
+        2.0,
+        10.0,
+        0.2,
+        2.5,
+    )
+
+
 def test_model_price_folds_a_suffixed_id_only_off_a_resale_card():
     """Harnesses log the id they were handed ("claude-3-5-haiku-20241022"), and gateways
     list exactly those dated/effort-suffixed spellings -- usually with no cache-read rate.
@@ -828,7 +871,8 @@ def test_model_price_folds_a_suffixed_id_only_off_a_resale_card():
     assert haiku[2] > 0 and haiku[3] > 0  # the cache rates the resale card omitted
 
     # An authoritative dated vendor card keeps its own, dearer rates.
-    assert ot.pricing.model_price("openai/gpt-4o-2024-05-13") == (5.0, 15.0, 0.0, 0.0)
+    with _newest_layer({"openai": {"models": {"gpt-4o-2024-05-13": {"cost": [5, 15, 0, 0]}}}}):
+        assert ot.pricing.model_price("openai/gpt-4o-2024-05-13") == (5.0, 15.0, 0.0, 0.0)
     assert ot.pricing.model_price("openai/gpt-4o") == (2.5, 10.0, 1.25, 0.0)
 
     # The load-bearing what-if invariant: arming the canonical twin of the only model a
@@ -850,7 +894,12 @@ def test_vendor_route_beats_a_gateway_markup_for_every_family():
     (alibaba), Kimi (moonshotai) and GLM (zhipuai), so the test silently found no vendor
     at all and a gateway won on completeness plus file order -- llmgateway's
     qwen3-coder-plus card is 6x Alibaba's input rate, pricing a session 19x over."""
-    assert ot.pricing.model_price("alibaba/qwen3-coder-plus") == (1.0, 5.0, 0.0, 0.0)
+    vendor_and_markup = {
+        "alibaba": {"models": {"qwen3-coder-plus": {"cost": [1, 5, 0, 0]}}},
+        "llmgateway": {"models": {"qwen3-coder-plus": {"cost": [6, 30, 0.6, 0]}}},
+    }
+    with _newest_layer(vendor_and_markup):
+        assert ot.pricing.model_price("alibaba/qwen3-coder-plus") == (1.0, 5.0, 0.0, 0.0)
     assert ot.pricing.is_vendor_route("alibaba", "qwen3-coder-plus")
     assert ot.pricing.is_vendor_route("moonshotai", "kimi-k2")
     # Identity still holds where the two spellings already agreed...

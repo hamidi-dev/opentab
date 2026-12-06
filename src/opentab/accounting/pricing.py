@@ -449,6 +449,8 @@ def _parse_catalog(data) -> tuple[dict, dict, dict, dict | None, dict]:
     prices = _Prices()
     limits: dict[str, int] = {}
     rank: dict[str, tuple] = {}
+    # bare -> {(score, row): [routes, first entry, its info]}: how many routes sell it.
+    seen: dict[str, dict[tuple, list]] = {}
     providers: dict = {}
     if not isinstance(data, dict):
         return {}, {}, {}, None, {}
@@ -483,6 +485,8 @@ def _parse_catalog(data) -> tuple[dict, dict, dict, dict | None, dict]:
                 # Subscription-only zero cards must not shadow published metered rates.
                 priced = sum(1 for v in row if v > 0)
                 score = (is_vendor_route(pid, bare) and priced > 0, priced)
+                tally = seen.setdefault(bare, {}).setdefault((score, row), [0, entry, info])
+                tally[0] += 1
                 if bare not in rank or score > rank[bare]:
                     prices[bare], rank[bare] = row, score
                     prices.tiers[bare] = entry.get("tiers", [])
@@ -497,6 +501,25 @@ def _parse_catalog(data) -> tuple[dict, dict, dict, dict | None, dict]:
                     "name": name if isinstance(name, str) and name else str(pid),
                     "models": kept,
                 }
+        # Without the vendor's own card, resale routes tie on completeness and file
+        # order picked the first one, often a marked-up gateway (Sonnet 4.5 once came
+        # out 10% dear from one of nine resellers). The rate most routes sell wins.
+        for bare, cards in seen.items():
+            best = rank[bare]
+            if best[0]:
+                continue
+            _routes, entry, info = max(
+                (tally for (score, _row), tally in cards.items() if score == best),
+                key=lambda tally: tally[0],
+            )
+            if entry["cost"] != prices[bare]:
+                prices[bare] = entry["cost"]
+                prices.tiers[bare] = entry.get("tiers", [])
+                prices.info[bare] = info
+                if "limit" in entry:
+                    limits[bare] = entry["limit"]
+                else:
+                    limits.pop(bare, None)
     else:
         models = data.get("models")
         if isinstance(models, dict):
