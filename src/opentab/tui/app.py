@@ -787,6 +787,7 @@ class App:
         self.harness_filter: frozenset[str] | None = None
         self.conversation_search: SearchWorkspace | None = None
         self.search_intro_seen = False
+        self.home_layout_seen = False  # until the first e: the footer's layout chip pulses
         self.renderer = Renderer(self)
         self._anchor_default_selection()
         self.refresh_work_items()
@@ -1628,6 +1629,7 @@ class App:
         if self.home_zoom is not None:  # the picker previews the grid it edits
             self.set_home_zoom(None)
         self.home_widget_draft = list(self.home_widget_order())
+        self.home_layout_seen = True
         self.home_widget_menu_index = 0
         self.home_widget_menu = True
         self._home_index_before_menu = self.home_index  # the preview may clamp it

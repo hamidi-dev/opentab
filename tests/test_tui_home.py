@@ -2125,3 +2125,14 @@ def test_harnesses_keep_only_the_ranged_session_when_native_ids_repeat():
     app.range_days = 7
     app.open_home()
     assert dict(app.home_cockpit().harnesses) == {"opencode": 5.0}
+
+
+def test_the_layout_chip_pulses_until_the_first_e():
+    app = _home_app()
+    pulsing = lambda: any(  # noqa: E731
+        style == "pulse" for part in ot.keymap.footer_hints(app)[0] for _text, style in part
+    )
+    assert not app.home_layout_seen and pulsing()
+    app.handle_key(None, ord("e"))
+    app.handle_key(None, 27)
+    assert app.home_layout_seen and not pulsing()

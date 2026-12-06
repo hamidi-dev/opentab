@@ -997,3 +997,21 @@ def test_chart_metric_is_persisted_in_state():
                 os.environ["XDG_STATE_HOME"] = old_xdg
 
     assert restored.chart_tokens
+
+
+def test_home_layout_seen_survives_restart_and_a_saved_layout_counts_as_seen():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "state.json")
+        app, older_window = app_with([]), app_with([])
+        app.home_layout_seen = True
+        with patch.object(state_module, "state_path", return_value=path):
+            ot.save_state(app)
+            ot.save_state(older_window)  # a window that never saw e must not undo it
+        restored = app_with([])
+        ot.apply_state(restored, restored.args, ot.load_state(path))
+        assert restored.home_layout_seen
+    fresh = app_with([])
+    ot.apply_state(fresh, fresh.args, {})
+    assert not fresh.home_layout_seen
+    ot.apply_state(fresh, fresh.args, {"home_widgets": []})  # chosen with e before the flag
+    assert fresh.home_layout_seen
