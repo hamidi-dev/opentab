@@ -166,6 +166,9 @@ class Key(NamedTuple):
                 style = "key" if self.id == "tab-focus" and len(segments) > 1 else "label"
                 out.append((label, "active" if active else style))
             offset += len(text)
+        if self.id == "home-widgets" and not getattr(app, "home_layout_seen", True):
+            # Until the first e, the layout chip pulses: most people never open help.
+            out = [(text, "pulse") for text, _style in out]
         return out
 
 

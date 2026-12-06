@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import textwrap
+import time
 from collections import defaultdict
 from dataclasses import replace
 from datetime import datetime
@@ -1766,6 +1767,10 @@ class Renderer:
             "label": curses.A_NORMAL,
             "separator": curses.color_pair(1),
             "active": curses.color_pair(6) | curses.A_BOLD,
+            # Home's idle wake repaints every second: the chip swaps in and out of reverse.
+            "pulse": curses.color_pair(6)
+            | curses.A_BOLD
+            | (curses.A_REVERSE if int(time.monotonic()) % 2 else curses.A_NORMAL),
         }
         layout = keybar_layout(parts, width, trailing=trailing)
         for span in layout.spans:

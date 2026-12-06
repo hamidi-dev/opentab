@@ -275,6 +275,8 @@ def save_state(app: App) -> None:
         # An older open TUI must not undo another window's acknowledgement.
         if app.search_intro_seen:
             data["search_intro_seen"] = True
+        if getattr(app, "home_layout_seen", False):
+            data["home_layout_seen"] = True
         if marker is not None:
             data["last_announced_version"] = marker_to_save(
                 current.get("last_announced_version"), marker
@@ -460,6 +462,10 @@ def apply_state(app: App, args: argparse.Namespace, state: dict) -> None:
         app.cal_levels = max(HEAT_MIN_LEVELS, min(HEAT_MAX_LEVELS, saved_levels))
     app.prices_prompt_dismissed = bool(state.get("prices_prompt_dismissed", False))
     app.search_intro_seen = state.get("search_intro_seen") is True
+    # A layout saved before this flag existed was chosen with e: that person knows it.
+    app.home_layout_seen = state.get("home_layout_seen") is True or isinstance(
+        state.get("home_widgets"), list
+    )
     dismissed_warnings = state.get("dismissed_startup_warnings")
     if isinstance(dismissed_warnings, list):
         app.dismissed_startup_warnings = {

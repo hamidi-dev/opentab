@@ -373,6 +373,9 @@ body.on-home #app,body.on-home #foot{display:none}
 .hm-tile.on h4{color:var(--accent)}
 .hm-cell,.hm-plan{display:flex;align-items:center;gap:12px;padding:3px 6px;border-radius:4px;font-size:13px;white-space:nowrap}
 .hm-cell{cursor:pointer}
+.hm-pulse{color:var(--accent);font-weight:600;animation:hm-pulse 1.6s ease-in-out infinite}  /* e layout, until first used */
+@keyframes hm-pulse{50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){.hm-pulse{animation:none}}
 .hm-wrap{white-space:normal;min-width:0;overflow-wrap:anywhere}  /* Worth a look's alerts wrap in a narrow tile */
 .hm-cell.on{background:var(--panel2);box-shadow:inset 2px 0 0 var(--accent)}
 .hm-title{flex:1;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
@@ -5069,8 +5072,8 @@ function renderHome() {
     h('div', { class: 'mode hm-tabs' }, h('button', { class: 'on' }, 'Home'),
       ...BROWSE_TABS.map(([mode, label]) => h('button', { onclick: () => { closeHome(); setBrowse(mode); } }, label))),
     h('div', { class: 'tr-head' }, h('h3', null, 'Home · ' + rangeLabel()),
-      h('span', { class: 'tr-note' }, 'j/k move · h/l columns · 1-' + Math.min(9, shown.length) + ' / tab panels · + maximise · enter open'
-        + (HOME_DATA.layout ? ' · e layout' : '') + ' · . explorer')),
+      h('span', { class: 'tr-note' }, 'j/k move · h/l columns · 1-' + Math.min(9, shown.length) + ' / tab panels · + maximise · enter open',
+        ...(HOME_DATA.layout ? [' · ', h('span', { class: homeLayoutSeen() ? '' : 'hm-pulse' }, 'e layout')] : []), ' · . explorer')),
     ...(Z ? homeRows([[Z, 'full']], tiles) : homeRows(shown, tiles)),
     h('div', { id: 'home-hint', class: 'hm-hint' }));
   panel.addEventListener('click', e => e.stopPropagation());
@@ -5121,7 +5124,13 @@ function homeZoom(widget) {
 }
 // --- Home's e picker (served live only; TUI: home_widget_menu) --------------------
 const H_MARKS = { full: 'full', '2/3': '⅔', '1/2': '½', '1/3': '⅓', '1/4': '¼' };
+// Until the first e (here or in the terminal app), "e layout" pulses (TUI: the chip).
+function homeLayoutSeen() {
+  if (HOME_DATA.layout && HOME_DATA.layout.seen) return true;
+  try { return localStorage.getItem('opentab-home-layout-seen') === '1'; } catch (e) { return false; }
+}
 function openHomePick() {
+  try { localStorage.setItem('opentab-home-layout-seen', '1'); } catch (e) { /* file:// may deny storage */ }
   HOME.zoom = null;
   // The preview may clamp the cursor; cancelling puts it back (TUI: _home_index_before_menu).
   HOME.pick = { draft: HOME_DATA.layout.order.map(r => r.slice()), i: 0, error: '', saving: false, index: HOME.index };

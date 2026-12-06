@@ -2016,7 +2016,11 @@ def test_web_page_matches_models_through_one_shared_rule():
 def test_web_whatif_target_is_transient_and_app_wide_costs_never_move():
     js = _js_source()
     keys = set(re.findall(r"localStorage\.setItem\('([^']+)'", js))
-    assert keys == {"opentab-theme", "opentab-pins"}  # nothing what-if shaped
+    assert keys == {
+        "opentab-theme",
+        "opentab-pins",
+        "opentab-home-layout-seen",
+    }  # nothing what-if shaped
     assert "let WHATIF = { model: null, open: false, q: '', i: 0, cat: false };" in js
     with tempfile.TemporaryDirectory() as tmp:
         app = _whatif_db(tmp)

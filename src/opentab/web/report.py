@@ -595,6 +595,7 @@ def home_layout_payload(app: App) -> dict:
     return {
         "order": [[slot.key, slot.show, slot.size] for slot in order],
         "widgets": [[slot.key, slot.size] for slot in order if slot.show],
+        "seen": bool(getattr(app, "home_layout_seen", False)),  # else e pulses
         "catalog": {
             w.key: {
                 "label": w.label,

@@ -11,7 +11,7 @@ Every key below can be remapped; see [Remap any key](configuration.md#remap-any-
 
 OpenTab opens on **Home**, a cockpit over a dashboard of numbered panels. By default
 Now, Plans, Last 30 days, Models, Projects, Worth a look, Month, Tokens and Averages
-show, in that order; `e` on Home picks which show, their order and their
+show, in that order; `e` on Home (its footer chip pulses until you first press it) picks which show, their order and their
 size, previewing each change on Home behind it (`Space` shows or hides one, `K`/`J`
 move it, `<`/`>` make it narrower or wider where it allows: a quarter (the compact panels),
 a third, half, two thirds or the full row; `d` restores the defaults, `Enter` keeps it). Panels fill each row in
