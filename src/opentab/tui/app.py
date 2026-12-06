@@ -801,6 +801,7 @@ class App:
 
     def _invalidate_workflow_cache(self) -> None:
         self._rw_key = self._rw_cache = self._aw_key = self._aw_cache = None
+        self._hw_key = self._hw_cache = None
 
     @property
     def ranged_workflows(self) -> list[Workflow]:
@@ -872,6 +873,50 @@ class App:
         self._aw_key = key
         self._aw_cache = list(rows)
         return self._aw_cache
+
+    @property
+    def home_workflows(self) -> list[Workflow]:
+        """all_workflows without the explorer's date range: Home's fixed windows.
+
+        TODAY, LAST 30 DAYS, MONTH and the rest name their own window, so a 7-day range
+        must not empty half of them; MODELS, PROJECTS and HARNESSES follow the range
+        and say so in their titles.
+        """
+        if not (
+            self.custom_since
+            or self.custom_until
+            or self.range_days is not None
+            or self.range_months is not None
+        ):
+            return self.all_workflows
+        key = (
+            id(self.loaded),
+            tuple(sorted(self.ignored_projects)),
+            tuple(sorted(self.ignored_sessions)),
+            self.show_ignored_projects,
+            tuple(sorted(self.bookmarks)) if self.show_bookmarks_only else None,
+            self.machine_filter,
+            self.harness_filter,
+        )
+        if getattr(self, "_hw_key", None) == key:
+            return self._hw_cache
+        rows = self.loaded
+        if self.show_bookmarks_only:
+            rows = [w for w in rows if w.id in self.bookmarks]
+        if self.machine_filter is not None:
+            rows = [w for w in rows if self.machine_of(w) in self.machine_filter]
+        if self.harness_filter is not None:
+            rows = [w for w in rows if (w.source or "unknown") in self.harness_filter]
+        if not self.show_ignored_projects:
+            rows = [
+                w
+                for w in rows
+                if self.project_root(w.directory) not in self.ignored_projects
+                and w.id not in self.ignored_sessions
+            ]
+        self._hw_key = key
+        self._hw_cache = list(rows)
+        return self._hw_cache
 
     # --- The T/P overlay stack ------------------------------------------------
     # Trends and Prices each cover the other, whichever was opened last, so `trends`
@@ -1212,7 +1257,7 @@ class App:
         today = (now or datetime.now()).date().isoformat()
         return [
             w
-            for w in self.all_workflows
+            for w in self.home_workflows
             if (w.ended_at or w.created_at)[:10] == today and self.session_supports_turns(w.id)
         ]
 
@@ -1381,10 +1426,13 @@ class App:
     def home_cockpit(self) -> home_views.Cockpit:
         """Rollup inputs for the Home cockpit, memoized per data/price/minute state."""
         now = datetime.now()
-        workflows = self.all_workflows
+        workflows = self.home_workflows
+        ranged = self.all_workflows
         key = (
             id(workflows),
             len(workflows),
+            id(ranged),
+            len(ranged),
             self._models_loaded,
             self.show_api_prices,
             now.strftime("%Y-%m-%d %H:%M"),
@@ -1422,6 +1470,7 @@ class App:
             )
             for w in workflows
         ]
+        in_range = {id(w) for w in ranged}  # the same objects; native ids can repeat
         today = now.date()
         daily = home_views.daily_spend(sessions)
         spend = home_views.spend_windows(daily, today)
@@ -1443,7 +1492,7 @@ class App:
         recent_models: list[tuple[str, float]] = []
         earlier_models: list[tuple[str, float]] = []
         if self._models_loaded:
-            models = tuple(self._home_models(workflows, estimated))
+            models = tuple(self._home_models(ranged, estimated))
             week_start = (today - timedelta(days=6)).isoformat()
             month_start = (today - timedelta(days=36)).isoformat()
             recent = [w for w in workflows if w.created_at[:10] >= week_start]
@@ -1484,7 +1533,7 @@ class App:
             month=spend["month"],
             usual_month=spend["usual_month"],
             models=models,
-            projects=tuple(self._home_projects(workflows, cost_of)),
+            projects=tuple(self._home_projects(ranged, cost_of)),
             outliers=tuple(alerts),
             range_label=self.range_label(),
             plans=plans,
@@ -1499,7 +1548,9 @@ class App:
             scope="" if combined else self.store.source_name,
             lanes=self._home_today_lanes(sessions, now),
             calendar=home_views.calendar_days(daily, today),
-            harnesses=home_views.harness_spend(sessions),
+            harnesses=home_views.harness_spend(
+                [x for x, w in zip(sessions, workflows) if id(w) in in_range]
+            ),
             tokens=tokens,
             averages=home_views.range_averages(sessions, today),
             rhythm=home_views.week_rhythm(sessions, today),
@@ -1633,11 +1684,32 @@ class App:
         items = self.home_items()
         return items[max(0, min(self.home_index, len(items) - 1))] if items else None
 
+    def _home_reach(self, wanted) -> None:
+        """Widen the range to all time when what Home opens lies only outside it.
+
+        Home's fixed windows ignore the explorer's range (home_workflows), so a day or
+        a session they show can be one the ranged explorer would not find.
+        """
+        if any(wanted(w) for w in self.all_workflows):
+            return
+        if any(wanted(w) for w in self.home_workflows):
+            # The ranged panels can gain rows: keep the cursor on the same cell.
+            held = self.home_selected()
+            self.set_all_time()
+            if held is not None:
+                spot = (held.panel, held.kind, held.key)
+                items = self.home_items()
+                self.home_index = next(
+                    (i for i, it in enumerate(items) if (it.panel, it.kind, it.key) == spot),
+                    self.home_index,
+                )
+
     def open_home_item(self) -> None:
         item = self.home_selected()
         if item is None:
             return
         if item.kind == "session":
+            self._home_reach(lambda w: w.id == item.key)
             if self.drill_into_session(item.key):
                 self._home_return = True
             else:
@@ -1668,6 +1740,7 @@ class App:
             self.home_focus = self._HOME_GRIDS[item.kind]  # step in; Enter there opens the day
         elif item.kind in ("day", "chartday", "calday", "monthday"):
             self.home_focus = ""
+            self._home_reach(lambda w: w.created_at[:10] == item.key)
             if self.drill_into_date(item.key):
                 self._home_return = True
             else:
@@ -1849,7 +1922,7 @@ class App:
             elif item is None or item.kind != "session":
                 self.notify("resume works on a session row", "error")
             else:
-                session = next((w for w in self.all_workflows if w.id == item.key), None)
+                session = next((w for w in self.home_workflows if w.id == item.key), None)
                 if session is not None:
                     self.launch_workflow(session)  # the picker floats over Home
         elif act == "trends":

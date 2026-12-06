@@ -25,6 +25,11 @@ A panel shows only as many rows as its tile holds: `+` maximises the selected pa
 so it alone fills Home, its chart as tall as the screen and its lists complete
 (`j`/`k` scroll past the bottom). While maximised, `1`–`9` and `Tab` switch which
 panel fills the screen, and `+` or `Esc` goes back to the grid on the same cell.
+Panels that name their own window (Now, Last 30 days, Month, Calendar, Tokens,
+Averages and the rest) ignore the explorer's date range; Models, Projects and
+Harnesses follow it, and say so in their titles. Opening a day or session that lies
+outside the range widens it to all time. A web report holds only the days it was
+exported with (`--days`), so its Home covers those.
 
 - **Now**: today's spend against a usual day, the burn per worked hour and
   today's cache hit rate. Home opens on this line, and `Enter` on it goes to the full

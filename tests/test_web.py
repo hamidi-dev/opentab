@@ -1081,6 +1081,9 @@ def test_web_payload_embeds_the_price_reference():
     row = prices["catalog"][0]
     assert set(row) >= {"m", "r", "p"} and len(row["p"]) == 4
     assert "eff" not in row and "approx" not in row
+    # The P table's ctx column reads the listed window on catalog rows too.
+    grok = next(r for r in prices["catalog"] if r["m"] == "grok-4.7")
+    assert grok["c"] == ot.pricing.listed_context_window("grok-4.7")
 
 
 def _js_source():
@@ -5628,7 +5631,7 @@ const HOME_DATA = {widgets: [['now', 'full'], ['machines', '1/3']], live: {}, la
 ]};
 const HOME = {open: false, zoom: null, index: 0, day: 29};
 const H_DEFAULT = [['now', 'full']], H_EXTRA = ['machines'], H_SIZES = {full: 6, '1/3': 2}, H_LIMITS = {laneLimit: 6};
-const W = [{id: 'l', machine: 'local'}, {id: 'r', machine: name}], BROWSE_TABS = [];
+const W = [{id: 'l', machine: 'local'}, {id: 'r', machine: name}], ALL_W = W, BROWSE_TABS = [];
 const location = {hash: '#/work'};
 let BROWSE = 'work', FOCUS = 'work', resets = 0;
 function resetScopeState() { resets++; }
@@ -5720,3 +5723,52 @@ def test_web_home_hop_steps_to_the_nearest_tile_on_a_shared_line():
     result = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == [2, 1, 0, 1]
+
+
+def test_web_home_fixed_windows_ignore_the_range_and_hover_leaves_the_chart():
+    # TUI parity (home_workflows): only MODELS, PROJECTS and HARNESSES follow the range.
+    js = _js_source()
+    render = re.search(r"^function renderHome\(\) \{.*?^\}", js, re.M | re.S)[0]
+    assert "homeDigest(ALL_W, now, W)" in render
+    for fixed in ("homeTokens(ALL_W", "homeAverages(ALL_W", "homeRhythm(ALL_W"):
+        assert fixed in render, fixed
+    assert "groupBy(W, w => w.source" in render  # HARNESSES · <range>
+    digest = re.search(r"^function homeDigest\(.*?^\}", js, re.M | re.S)[0]
+    assert "models: homeModelSplit(ranged, est)" in digest
+    assert "groupBy(ranged, w => w.project)" in digest
+    # Hovering another tile steps out of the chart, as the TUI's wheel does.
+    assert "HOME.focus === 'chart' && entry.kind !== 'chartday'" in render
+
+
+def test_web_home_day_outside_the_range_widens_it_first():
+    # TUI parity (_home_reach): Home shows days the ranged explorer would open empty.
+    node = shutil.which("node")
+    assert node is not None, "Node.js is required for browser navigation parity"
+    source = _js_source()
+    shipped = source[
+        source.index("function homeReach(") : source.index("// Flow the shown widgets")
+    ]
+    script = (
+        "const ALL_W = [{date: '2026-05-01 10:00:00'}, {date: '2026-05-20 10:00:00'}];\n"
+        "let W = ALL_W.slice(1), RANGE = { kind: 'days', n: 7 }, RETURN = 1, resets = 0;\n"
+        "const HOME = {}, location = { hash: '#/d/2026-05-01' }, calls = [];\n"
+        "const resetScopeState = () => { resets++; }, closeHome = () => {};\n"
+        "const go = (k, a) => calls.push('go ' + a), render = () => calls.push('render');\n"
+        + shipped
+        + "\nhomeGo({ kind: 'chartday', key: '2026-05-20' });"
+        + "\nconst kept = RANGE.kind;"
+        + "\nhomeGo({ kind: 'chartday', key: '2026-05-01' });"
+        + "\nconsole.log(JSON.stringify([kept, RANGE.kind, W.length, RETURN, resets, calls, HOME.retHash]));"
+    )
+    result = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    # In range: plain navigation. Outside, on the day already open: widened and redrawn.
+    assert json.loads(result.stdout) == [
+        "days",
+        "all",
+        2,
+        None,
+        1,
+        ["go 2026-05-20", "render"],
+        "#/d/2026-05-01",
+    ]
