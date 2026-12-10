@@ -347,36 +347,73 @@ def _detail_views(
                                  json_extract(c.value, '$.state.error')))
       else c.value end"""
     )
-    part_sql = (
+    # Changes candidates need only completed edit tools. Apply this before
+    # normalizing inline output, which can dwarf the retained patch metadata.
+    # Never use this filter for the independent duplicate-identity reader.
+    candidate_filter = (
+        """and json_extract(c.value, '$.type') = 'tool'
+        and json_extract(c.value, '$.name') in ('apply_patch', 'patch', 'edit', 'write')
+        and json_extract(c.value, '$.state.status') = 'completed'
         """
+        if change_candidates
+        else ""
+    )
+
+    def assistant_parts(source: str, local_id: str, index: str, extra: str = "") -> str:
+        return (
+            f"""
         select -m.rowid as rowid,
                case when json_extract(c.value, '$.type') = 'tool'
-                    then coalesce(json_extract(c.value, '$.id'), m.id || ':' || c.key)
-                    else m.id || ':' || c.key end as id,
+                    then coalesce(json_extract(c.value, '$.id'), {local_id})
+                    else {local_id} end as id,
                m.id as message_id, m.session_id,
                coalesce(json_extract(c.value, '$.time.created'), m.time_created) as time_created,
-               m.time_updated, cast(c.key as integer) as part_index,
+               m.time_updated, {index} as part_index,
         """
-        + part_data
-        + """ as data
+            + part_data
+            + """ as data
         from main.session_message m
-        join json_each(case when json_valid(m.data) then m.data else '{}' end, '$.content') c
-        where """
-        + part_message_scope
-        + """m.type = 'assistant' and c.type = 'object'
         """
-        # Changes candidates need only completed edit tools. Apply this before
-        # normalizing inline output, which can dwarf the retained patch metadata.
-        # Never use this filter for the independent duplicate-identity reader.
-        + (
-            """and json_extract(c.value, '$.type') = 'tool'
-            and json_extract(c.value, '$.name') in ('apply_patch', 'patch', 'edit', 'write')
-            and json_extract(c.value, '$.state.status') = 'completed'
-            """
-            if change_candidates
-            else ""
+            + source
+            + """
+        where """
+            + part_message_scope
+            + "m.type = 'assistant' and c.type = 'object' "
+            + extra
+            + candidate_filter
         )
-        + """
+
+    # OpenCode 2.4+ (experimental.part_rows, on by default) writes each assistant
+    # part as its own session_part row and leaves the message's content empty. Its
+    # reader puts those rows first, in ordinal order, then any inline content.
+    session_part = set(_columns(conn, "session_part"))
+    split = {"message_id", "ordinal", "type", "data"} <= session_part
+    inline_offset = (
+        "coalesce((select max(s.ordinal) + 1 from main.session_part s where s.message_id = m.id), 0) + "
+        if split
+        else ""
+    )
+    part_sql = assistant_parts(
+        "join json_each(case when json_valid(m.data) then m.data else '{}' end, '$.content') c",
+        "m.id || ':' || c.key",
+        f"{inline_offset}cast(c.key as integer)",
+    )
+    if split:
+        part_sql += "union all" + assistant_parts(
+            # OpenCode's decoder takes the part type from the column, not the body.
+            """join (select p.message_id, p.ordinal as key,
+                  case when json_valid(p.data) and json_type(p.data, '$.type') is null
+                       then json_set(p.data, '$.type', p.type) else p.data end as value,
+                  case when json_valid(p.data) then json_type(p.data) end as type
+                from main.session_part p) c on c.message_id = m.id""",
+            "m.id || ':p' || c.key",
+            "cast(c.key as integer)",
+            f"and length(cast(c.value as blob)) <= {int(conversation_limit)} "
+            if conversation_limit is not None
+            else "",
+        )
+    part_sql += (
+        """
         union all
         select -m.rowid as rowid, m.id || ':user', m.id, m.session_id,
                m.time_created, m.time_updated, -1,

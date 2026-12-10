@@ -329,6 +329,79 @@ def test_conversation_v2_skips_only_oversized_raw_messages_and_keeps_accounting(
         assert sum(row["input"] for row in store.model_breakdown()) == 34
 
 
+def test_conversation_v2_reads_split_session_part_rows_before_inline_content():
+    # OpenCode 2.4+ writes assistant parts to session_part and leaves content empty.
+    with _v2_db() as (writer, store):
+        writer.executescript(
+            """
+            create table session_part (
+              message_id text not null, session_id text not null, ordinal integer not null,
+              type text not null, call_id text, time_created integer not null,
+              time_updated integer not null, data text not null,
+              primary key (message_id, ordinal)
+            );
+            """
+        )
+        writer.execute(
+            "insert into session_v2 values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", _session("root")
+        )
+        writer.executemany(
+            "insert into session_message values (?,?,?,?,?,?,?)",
+            [
+                _message("u", "root", "user", 1, {"text": "question"}),
+                _message("split", "root", "assistant", 2, {"content": []}),
+                # A downgrade can leave inline content after existing part rows.
+                _message(
+                    "mixed", "root", "assistant", 3, {"content": [{"type": "text", "text": "late"}]}
+                ),
+            ],
+        )
+        tool = {"type": "tool", "id": "call_1", "name": "bash", "state": {"status": "completed"}}
+        writer.executemany(
+            "insert into session_part values (?,?,?,?,?,?,?,?)",
+            [
+                ("split", "root", 0, "reasoning", None, 2, 2, json.dumps({"text": "hmm"})),
+                ("split", "root", 1, "tool", "call_1", 2, 2, json.dumps(tool)),
+                (
+                    "split",
+                    "root",
+                    2,
+                    "text",
+                    None,
+                    2,
+                    2,
+                    json.dumps({"type": "text", "text": "answer"}),
+                ),
+                ("mixed", "root", 0, "text", None, 3, 3, json.dumps({"text": "early"})),
+            ],
+        )
+        writer.commit()
+        records = store.conversation_source("root")["records"]
+        texts = [(r["role"], [p["text"] for p in r["parts"]]) for r in records]
+        assert texts == [
+            ("user", ["question"]),
+            ("assistant", ["answer"]),
+            ("assistant", ["early", "late"]),
+        ]
+        # store.conn installed its views before session_part existed.
+        reader = sqlite3.connect(store.db)
+        try:
+            assert install_views(reader)
+            rows = reader.execute(
+                "select message_id, part_index, json_extract(data, '$.type') from part "
+                "where message_id in ('split', 'mixed') order by message_id, part_index"
+            ).fetchall()
+        finally:
+            reader.close()
+        assert rows == [
+            ("mixed", 0, "text"),
+            ("mixed", 1, "text"),
+            ("split", 0, "reasoning"),
+            ("split", 1, "tool"),
+            ("split", 2, "text"),
+        ]
+
+
 def test_conversation_mixed_legacy_oversize_part_is_reported():
     with _v2_db(legacy=True) as (writer, store):
         writer.execute("insert into session values ('legacy',null,'Legacy','/repo',null,1,1)")
