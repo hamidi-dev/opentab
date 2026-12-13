@@ -247,8 +247,18 @@ def _message(mid, sid, kind, seq, data, *, created=None, updated=None):
     )
 
 
+SPLIT_PART_SCHEMA = """
+create table session_part (
+  message_id text not null, session_id text not null, ordinal integer not null,
+  type text not null, call_id text, time_created integer not null,
+  time_updated integer not null, data text not null,
+  primary key (message_id, ordinal)
+);
+"""
+
+
 @contextmanager
-def _v2_db(*, legacy=False, legacy_part=True, message_pk=True):
+def _v2_db(*, legacy=False, legacy_part=True, message_pk=True, split_parts=False):
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "opencode.db")
         writer = sqlite3.connect(path)
@@ -270,6 +280,8 @@ def _v2_db(*, legacy=False, legacy_part=True, message_pk=True):
             create table event_sequence (aggregate_id text primary key, seq integer);
             """
         )
+        if split_parts:  # OpenCode 2.4+: assistant parts as their own rows
+            writer.executescript(SPLIT_PART_SCHEMA)
         if legacy:
             writer.executescript(
                 """
@@ -1112,6 +1124,41 @@ def test_opencode_v2_changes_use_recorded_native_and_migrated_patches_only():
         )
         writer.commit()
         assert store.session_change_diff("root", stale) is None
+
+
+def test_opencode_v2_split_part_changes_go_stale_on_the_part_clock():
+    # A session_part row is revised in place; only its own time_updated moves.
+    with _v2_db(split_parts=True) as (writer, store):
+        writer.execute(
+            "insert into session_v2 values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", _session("root")
+        )
+        writer.executemany(
+            "insert into session_message values (?,?,?,?,?,?,?)",
+            [
+                _message("u", "root", "user", 1, {"text": "edit it"}, created=1),
+                _message("split", "root", "assistant", 2, {"content": []}, created=2, updated=2),
+            ],
+        )
+        patch = {
+            "type": "tool",
+            "id": "call-patch",
+            "name": "patch",
+            "state": {
+                "status": "completed",
+                "metadata": {"files": [{"file": "a.py", "patch": "@@ -1 +1 @@\n-old\n+one\n"}]},
+            },
+        }
+        writer.execute(
+            "insert into session_part values (?,?,?,?,?,?,?,?)",
+            ("split", "root", 0, "tool", "call-patch", 2, 2, json.dumps(patch)),
+        )
+        writer.commit()
+        files = {row["file"]: row for row in store.session_change_files("root")["files"]}
+        key = files["a.py"]["edits"][0]["key"]
+        assert "+one" in store.session_change_diff("root", key)["patch"]
+        writer.execute("update session_part set data=replace(data, '+one', '+two'), time_updated=9")
+        writer.commit()
+        assert store.session_change_diff("root", key) is None
 
 
 def test_opencode_v2_manifest_is_metadata_only_and_tracks_tree_revisions():
