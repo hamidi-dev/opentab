@@ -1,5 +1,6 @@
 """Whole-frame and pager contracts across the aggregate browse surfaces."""
 
+import time
 from unittest.mock import patch
 
 import opentab as ot
@@ -167,6 +168,25 @@ def test_mouse_price_double_click_opens_the_row_even_when_selection_reveals_its_
     assert app.renderer.hit(y, x0 + 4) != ("pricerow", index)  # the header moved in
     _mouse(app, ot.curses.BUTTON1_DOUBLE_CLICKED, y, x0 + 4)
     assert app.show_prices and app.prices_model == app.priced_model_entries()[index].bare
+
+
+def test_mouse_price_double_click_ignores_an_old_click_at_the_same_cell():
+    app = _frame_app()
+    app.show_prices = True
+    app.prices_view = "all"
+    with patch("curses.color_pair", return_value=0):
+        app.renderer.draw_prices(_FrameScreen(40, 160), 1, 14, 158)
+        _kind, y, x0, _x1, old = next(r for r in app.renderer.regions if r[0] == "pricerow")
+        _mouse(app, ot.curses.BUTTON1_CLICKED, y, x0 + 4)
+        app.prices_scroll, app.prices_index = 10, 12  # scrolled since, say by wheel
+        app.renderer.regions.clear()
+        app.renderer.draw_prices(_FrameScreen(40, 160), 1, 14, 158)
+    now = app.renderer.hit(y, x0 + 4)
+    assert now[0] == "pricerow" and now[1] != old
+    later = time.monotonic() + 5
+    with patch("time.monotonic", return_value=later):
+        _mouse(app, ot.curses.BUTTON1_DOUBLE_CLICKED, y, x0 + 4)
+    assert app.prices_model == app.priced_model_entries()[now[1]].bare
 
 
 def test_mouse_trend_charts_wake_then_pick_and_ranked_rows_drill_from_real_regions():
