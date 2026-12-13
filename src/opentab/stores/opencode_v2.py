@@ -359,7 +359,14 @@ def _detail_views(
         else ""
     )
 
-    def assistant_parts(source: str, local_id: str, index: str, extra: str = "") -> str:
+    def assistant_parts(
+        source: str,
+        local_id: str,
+        index: str,
+        extra: str = "",
+        created: str = "m.time_created",
+        updated: str = "m.time_updated",
+    ) -> str:
         return (
             f"""
         select -m.rowid as rowid,
@@ -367,8 +374,8 @@ def _detail_views(
                     then coalesce(json_extract(c.value, '$.id'), {local_id})
                     else {local_id} end as id,
                m.id as message_id, m.session_id,
-               coalesce(json_extract(c.value, '$.time.created'), m.time_created) as time_created,
-               m.time_updated, {index} as part_index,
+               coalesce(json_extract(c.value, '$.time.created'), {created}) as time_created,
+               {updated} as time_updated, {index} as part_index,
         """
             + part_data
             + """ as data
@@ -388,6 +395,10 @@ def _detail_views(
     # reader puts those rows first, in ordinal order, then any inline content.
     session_part = set(_columns(conn, "session_part"))
     split = {"message_id", "ordinal", "type", "data"} <= session_part
+    # A split part is revised in place: its own clock is what makes a stale Changes
+    # key detectable, the message's may not move.
+    part_created = "p.time_created" if "time_created" in session_part else "null"
+    part_updated = "p.time_updated" if "time_updated" in session_part else "null"
     inline_offset = (
         "coalesce((select max(s.ordinal) + 1 from main.session_part s where s.message_id = m.id), 0) + "
         if split
@@ -401,16 +412,19 @@ def _detail_views(
     if split:
         part_sql += "union all" + assistant_parts(
             # OpenCode's decoder takes the part type from the column, not the body.
-            """join (select p.message_id, p.ordinal as key,
+            f"""join (select p.message_id, p.ordinal as key,
                   case when json_valid(p.data) and json_type(p.data, '$.type') is null
                        then json_set(p.data, '$.type', p.type) else p.data end as value,
-                  case when json_valid(p.data) then json_type(p.data) end as type
+                  case when json_valid(p.data) then json_type(p.data) end as type,
+                  {part_created} as part_created, {part_updated} as part_updated
                 from main.session_part p) c on c.message_id = m.id""",
             "m.id || ':p' || c.key",
             "cast(c.key as integer)",
             f"and length(cast(c.value as blob)) <= {int(conversation_limit)} "
             if conversation_limit is not None
             else "",
+            created="coalesce(c.part_created, m.time_created)",
+            updated="max(coalesce(c.part_updated, m.time_updated), coalesce(m.time_updated, c.part_updated))",
         )
     part_sql += (
         """
