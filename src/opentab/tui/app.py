@@ -721,6 +721,8 @@ class App:
         self.show_prices = False
         self.prices_scroll = 0
         self.prices_index = 0
+        # (y, x, row) of the last single click on a price row, for its double-click.
+        self._price_click: tuple[int, int, int] | None = None
         # Pins are route-scoped so one gateway never pins every reseller of a model.
         self.pinned_models: set[str] = set()
         self.prices_model: str | None = None
@@ -11568,10 +11570,21 @@ class App:
                     if target and target[0] == "pricetab":
                         self.set_prices_view(self.prices_views[target[1]][0])
                         return True
+                    # Selecting can scroll the row's group header into view, so the
+                    # double-click's second half may land on another line: it still
+                    # opens the row the first half picked at that cell.
+                    clicked = self._price_click
+                    self._price_click = None
+                    if double and clicked is not None and clicked[:2] == (my, mx):
+                        self.prices_index = clicked[2]
+                        self.open_price_model()
+                        return True
                     if target and target[0] == "pricerow":
                         self.prices_index = target[1]
                         if double:
                             self.open_price_model()
+                        else:
+                            self._price_click = (my, mx, target[1])
                         return True
                     sort = self.renderer.sort_hit(my, mx)
                     if sort is not None:
