@@ -1774,3 +1774,19 @@ def fake_herdr(version: str):
                 os.environ[key] = value
         server.close()
         shutil.rmtree(root, ignore_errors=True)
+
+
+@contextmanager
+def newest_catalog_layer(tree):
+    """A synthetic catalog layer newer than the bundled one: the snapshot changes every
+    release and need not keep the cards a rule was first noticed on."""
+    from opentab.accounting import pricing
+
+    layer = pricing._parse_catalog({"providers": tree, "fetched_at": "9999-12-31T00:00:00Z"})
+    real_layers = pricing._layers
+    pricing.model_tiers.cache_clear()
+    try:
+        with patch.object(pricing, "_layers", lambda: [layer, *real_layers()]):
+            yield
+    finally:
+        pricing.model_tiers.cache_clear()

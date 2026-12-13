@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 
@@ -9,6 +10,7 @@ from tests._support import (
     _price_sort_app,
     app_with,
     card_prices,
+    newest_catalog_layer,
     workflow,
 )
 
@@ -225,7 +227,20 @@ def test_prices_pinning_floats_a_shortlist_and_persists():
     # view under a "★ pinned" header (the shortlist stays in sight above the ~5k-row
     # catalog), the cursor follows it, and the set persists like the other prefs.
     # Row-scoped on purpose: pinning must never light up the 20 other resellers of
-    # the same model name.
+    # the same model name. OpenAI's own card is restored on top of the bundled
+    # catalog: models.dev drops vendor cards, and the catalog view reads one layer.
+    from importlib.resources import files
+
+    raw = files("opentab").joinpath("data").joinpath("models.json").read_bytes()
+    tree = json.loads(raw)["providers"]
+    tree.setdefault("openai", {"models": {}})["models"]["gpt-5-mini"] = {
+        "cost": [0.25, 2.0, 0.025, 0.0]
+    }
+    with newest_catalog_layer(tree):
+        _check_prices_pinning()
+
+
+def _check_prices_pinning():
     app = app_with([workflow("a", "2026-06-01 12:00:00", directory="/x")])
     app._model_by_root = {
         "a": [

@@ -1,4 +1,3 @@
-import contextlib
 import hashlib
 import json
 import os
@@ -15,6 +14,7 @@ from tests._support import (
     app_with,
     card_prices,
     copilot_prices,
+    newest_catalog_layer,
     tier_prices,
     workflow,
 )
@@ -816,24 +816,6 @@ def test_model_context_window_reads_catalog_and_falls_back_by_family():
                 os.environ["XDG_CACHE_HOME"] = old_xdg
 
 
-@contextlib.contextmanager
-def _newest_layer(tree):
-    """A synthetic catalog layer newer than the bundled one: the snapshot changes every
-    release and need not keep the cards a rule was first noticed on."""
-    from unittest.mock import patch
-
-    from opentab.accounting import pricing
-
-    layer = pricing._parse_catalog({"providers": tree, "fetched_at": "9999-12-31T00:00:00Z"})
-    real_layers = pricing._layers
-    pricing.model_tiers.cache_clear()
-    try:
-        with patch.object(pricing, "_layers", lambda: [layer, *real_layers()]):
-            yield
-    finally:
-        pricing.model_tiers.cache_clear()
-
-
 def test_without_a_vendor_card_the_rate_most_resellers_sell_wins():
     # Anthropic's catalog dropped claude-sonnet-4-5; file order then picked a 10% markup.
     from opentab.accounting import pricing
@@ -871,7 +853,9 @@ def test_model_price_folds_a_suffixed_id_only_off_a_resale_card():
     assert haiku[2] > 0 and haiku[3] > 0  # the cache rates the resale card omitted
 
     # An authoritative dated vendor card keeps its own, dearer rates.
-    with _newest_layer({"openai": {"models": {"gpt-4o-2024-05-13": {"cost": [5, 15, 0, 0]}}}}):
+    with newest_catalog_layer(
+        {"openai": {"models": {"gpt-4o-2024-05-13": {"cost": [5, 15, 0, 0]}}}}
+    ):
         assert ot.pricing.model_price("openai/gpt-4o-2024-05-13") == (5.0, 15.0, 0.0, 0.0)
     assert ot.pricing.model_price("openai/gpt-4o") == (2.5, 10.0, 1.25, 0.0)
 
@@ -898,7 +882,7 @@ def test_vendor_route_beats_a_gateway_markup_for_every_family():
         "alibaba": {"models": {"qwen3-coder-plus": {"cost": [1, 5, 0, 0]}}},
         "llmgateway": {"models": {"qwen3-coder-plus": {"cost": [6, 30, 0.6, 0]}}},
     }
-    with _newest_layer(vendor_and_markup):
+    with newest_catalog_layer(vendor_and_markup):
         assert ot.pricing.model_price("alibaba/qwen3-coder-plus") == (1.0, 5.0, 0.0, 0.0)
     assert ot.pricing.is_vendor_route("alibaba", "qwen3-coder-plus")
     assert ot.pricing.is_vendor_route("moonshotai", "kimi-k2")
