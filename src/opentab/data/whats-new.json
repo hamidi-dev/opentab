@@ -1,6 +1,19 @@
 {
   "releases": [
     {
+      "version": "1.37.1",
+      "sections": [
+        {
+          "title": "Fixed",
+          "items": [
+            {"text": "Sessions from OpenCode 2.4 and newer show the assistant's replies, tool calls and file changes again, and conversation search finds those replies."},
+            {"text": "Clicking a model in the P price table selects it, and a double-click opens its sessions, instead of closing the table.", "availability": "tui"}
+          ]
+        }
+      ],
+      "release_url": "https://github.com/hamidi-dev/opentab/releases/tag/v1.37.1"
+    },
+    {
       "version": "1.37.0",
       "sections": [
         {
