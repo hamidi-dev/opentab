@@ -146,6 +146,29 @@ def test_mouse_price_row_selects_and_double_click_drills_instead_of_closing():
     assert app.prices_model == app.priced_model_entries()[index].bare
 
 
+def test_mouse_price_double_click_opens_the_row_even_when_selection_reveals_its_header():
+    from opentab.tui.views import prices as price_view
+
+    app = _frame_app()
+    app.show_prices = True
+    app.prices_view = "all"
+    app.toggle_price_pin()  # a pinned block gives the catalog a group header
+    rendered = price_view._render_rows(app.priced_model_entries(), "all")
+    # Scroll so the first visible line is the model right under a hidden header.
+    first = next(i for i in range(1, len(rendered)) if rendered[i - 1][0] == "header")
+    app.prices_scroll, app.prices_index = first, rendered[first + 2][1]
+    with patch("curses.color_pair", return_value=0):
+        app.renderer.draw_prices(_FrameScreen(40, 160), 1, 14, 158)
+        _kind, y, x0, _x1, index = next(r for r in app.renderer.regions if r[0] == "pricerow")
+        assert index == rendered[first][1]
+        _mouse(app, ot.curses.BUTTON1_CLICKED, y, x0 + 4)
+        app.renderer.regions.clear()  # a frame rebuilds them; draw_prices alone appends
+        app.renderer.draw_prices(_FrameScreen(40, 160), 1, 14, 158)
+    assert app.renderer.hit(y, x0 + 4) != ("pricerow", index)  # the header moved in
+    _mouse(app, ot.curses.BUTTON1_DOUBLE_CLICKED, y, x0 + 4)
+    assert app.show_prices and app.prices_model == app.priced_model_entries()[index].bare
+
+
 def test_mouse_trend_charts_wake_then_pick_and_ranked_rows_drill_from_real_regions():
     with patch("curses.color_pair", return_value=0):
         for tab in ("Daily", "Weekly", "Monthly", "Calendar", "Models"):
