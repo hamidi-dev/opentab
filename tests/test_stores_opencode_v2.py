@@ -437,6 +437,29 @@ def test_conversation_mixed_legacy_oversize_part_is_reported():
         assert [part["text"] for part in source["records"][0]["parts"]] == ["retained"]
 
 
+def test_conversation_split_oversize_part_is_reported():
+    with _v2_db(split_parts=True) as (writer, store):
+        writer.execute(
+            "insert into session_v2 values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", _session("root")
+        )
+        writer.execute(
+            "insert into session_message values (?,?,?,?,?,?,?)",
+            _message("split", "root", "assistant", 1, {"content": []}),
+        )
+        writer.executemany(
+            "insert into session_part values (?,?,?,?,?,?,?,?)",
+            [
+                ("split", "root", 0, "text", None, 1, 1, json.dumps({"text": "x" * (9 << 20)})),
+                ("split", "root", 1, "text", None, 1, 1, json.dumps({"text": "retained"})),
+            ],
+        )
+        writer.commit()
+        source = store.conversation_source("root")
+        assert source["skipped_parts"] == 1
+        assert "oversized_parts_skipped" in source["limitations"]
+        assert [part["text"] for part in source["records"][0]["parts"]] == ["retained"]
+
+
 def test_conversation_raw_limit_counts_utf8_bytes_not_characters():
     with _v2_db() as (writer, store):
         writer.execute(
@@ -1126,6 +1149,7 @@ def test_opencode_v2_changes_use_recorded_native_and_migrated_patches_only():
         assert store.session_change_diff("root", stale) is None
 
 
+@needs_uncapped_sqlite
 def test_opencode_v2_split_part_changes_go_stale_on_the_part_clock():
     # A session_part row is revised in place; only its own time_updated moves.
     with _v2_db(split_parts=True) as (writer, store):

@@ -2815,6 +2815,19 @@ class Store:
                             ),
                             [selected, CONVERSATION_MESSAGE_LIMIT, CONVERSATION_MESSAGE_LIMIT],
                         ).fetchone()[0]
+                split_parts = {"message_id", "ordinal", "type", "data"} <= {
+                    row[1] for row in conn.execute("pragma main.table_info(session_part)")
+                }
+                if native_views and split_parts:
+                    # OpenCode 2.4+ part rows: the view drops the same oversized values.
+                    skipped_parts += conn.execute(
+                        "select count(*) from main.session_part p "
+                        "join main.session_message m on m.id=p.message_id "
+                        "where m.session_id=? and m.type='assistant' and length(cast("
+                        "case when json_valid(p.data) and json_type(p.data, '$.type') is null "
+                        "then json_set(p.data, '$.type', p.type) else p.data end as blob))>?",
+                        [selected, CONVERSATION_MESSAGE_LIMIT],
+                    ).fetchone()[0]
                 if legacy_messages and legacy_parts:
                     ambiguous_part = conn.execute(
                         "select 1 from main.part where id in "
