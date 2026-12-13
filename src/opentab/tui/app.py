@@ -11120,11 +11120,7 @@ class App:
         elif act == "bottom":
             self.prices_index = max(0, n - 1)
         elif act == "select":
-            entries = self.priced_model_entries()
-            if entries:
-                self.prices_entry = entries[max(0, min(self.prices_index, len(entries) - 1))]
-                self.prices_model = self.prices_entry.bare
-                self.prices_scroll = 0
+            self.open_price_model()
         elif act == "refresh":
             self.refresh_prices_action()  # keeps the overlay open
         elif act == "filter":
@@ -11272,6 +11268,14 @@ class App:
         self.model_pick_index = 0
         self.source_index = 0
         self.machine_pick_index = 0
+
+    def open_price_model(self) -> None:
+        """Drill the P overlay into the selected model's sessions (Enter, double-click)."""
+        entries = self.priced_model_entries()
+        if entries:
+            self.prices_entry = entries[max(0, min(self.prices_index, len(entries) - 1))]
+            self.prices_model = self.prices_entry.bare
+            self.prices_scroll = 0
 
     def handle_mouse(self, stdscr: curses.window | None = None) -> bool:
         # The screen's clickable regions were registered by the last draw(), so a
@@ -11558,10 +11562,16 @@ class App:
                     self.prices_index += 1  # clamped on draw
                 elif click or double:
                     # A view tab switches the view, a column header sorts by it
-                    # (re-click flips); any other click closes, as before.
+                    # (re-click flips), a model row selects (double-click drills in
+                    # like Enter); a click on empty space closes, as in Trends.
                     target = self.renderer.hit(my, mx)
                     if target and target[0] == "pricetab":
                         self.set_prices_view(self.prices_views[target[1]][0])
+                        return True
+                    if target and target[0] == "pricerow":
+                        self.prices_index = target[1]
+                        if double:
+                            self.open_price_model()
                         return True
                     sort = self.renderer.sort_hit(my, mx)
                     if sort is not None:

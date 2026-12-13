@@ -5836,6 +5836,8 @@ class Renderer:
             selected = row.selected
             attr = curses.A_REVERSE | curses.A_BOLD if selected else curses.A_NORMAL
             self.write(stdscr, row_y, 2, row.text, attr)
+            if row.entry_index is not None:
+                self.regions.append(("pricerow", row_y, 2, width - 3, row.entry_index))
             if selected:
                 self.write_selected_bars(stdscr, row_y, 2, row.text)
             for span in row.spans:

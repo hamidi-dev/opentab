@@ -130,6 +130,22 @@ def test_mouse_price_overlay_switches_tabs_sorts_and_returns_from_session_drill(
     assert not app.show_prices and app.view == "browse"
 
 
+def test_mouse_price_row_selects_and_double_click_drills_instead_of_closing():
+    app = _frame_app()
+    app.open_home()
+    app.show_prices = True
+    with patch("curses.color_pair", return_value=0):
+        app.renderer.draw_prices(_FrameScreen(40, 160), 1, 38, 158)
+    rows = [region for region in app.renderer.regions if region[0] == "pricerow"]
+    assert rows, "every model row is a click target"
+    _kind, y, x0, _x1, index = rows[-1]
+    _mouse(app, ot.curses.BUTTON1_CLICKED, y, x0 + 4)
+    assert app.show_prices and app.overlay_top == "prices"
+    assert app.prices_index == index and app.prices_model is None
+    _mouse(app, ot.curses.BUTTON1_DOUBLE_CLICKED, y, x0 + 4)
+    assert app.prices_model == app.priced_model_entries()[index].bare
+
+
 def test_mouse_trend_charts_wake_then_pick_and_ranked_rows_drill_from_real_regions():
     with patch("curses.color_pair", return_value=0):
         for tab in ("Daily", "Weekly", "Monthly", "Calendar", "Models"):
